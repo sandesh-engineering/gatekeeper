@@ -1,14 +1,21 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"time"
 
 	"github.com/sandesh-engineering/gatekeeper.git/internal/config"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/database"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/server"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/logger"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/shutdown"
 )
+
+const shutdownTimeout = 10 * time.Second
 
 func main() {
 	/* Initialize the config validation*/
@@ -26,15 +33,47 @@ func main() {
 		"environment", cfg.App.Env,
 	)
 
-	/* Router initialization */
-	router := server.NewAppRouter(log, cfg.App.Env)
-
-	if err := router.Run(
-		fmt.Sprintf(":%d", cfg.App.Port),
-	); err != nil {
-		log.Error("HTTP server failed", "error", err)
+	/* Database connection */
+	db, err := database.NewPostgres(cfg.Database, log, cfg.App.Env)
+	if err != nil {
+		log.Error("Database connection failed", "error", err)
 		os.Exit(1)
 	}
 
-	fmt.Println("Demo server is running")
+	sqlDB, err := db.DB()
+	if err != nil {
+		log.Error("Failed to get underlying sql database", "error", err)
+		os.Exit(1)
+	}
+
+	log.Info("Connected to postgres",
+		"host", cfg.Database.Host,
+		"database", cfg.Database.Name,
+	)
+
+	/* Router initialization */
+	router := server.NewAppRouter(log, cfg.App.Env)
+
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%d", cfg.App.Port),
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	/* Blocks until a shutdown signal, then drains HTTP and closes resources in order */
+	err = shutdown.Serve(log, srv, shutdownTimeout,
+		shutdown.Hook{
+			Name:  "postgres",
+			Close: func(context.Context) error { return sqlDB.Close() },
+		},
+	)
+	if err != nil {
+		log.Error("Gatekeeper stopped with errors", "error", err)
+		os.Exit(1)
+	}
+
+	log.Info("Gatekeeper stopped")
 }
