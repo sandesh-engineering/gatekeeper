@@ -7,9 +7,11 @@ import (
 
 	"github.com/sandesh-engineering/gatekeeper.git/internal/middleware"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/health"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/permits"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/bootstrap"
 )
 
-func NewAppRouter(log *slog.Logger, env string) *gin.Engine {
+func NewAppRouter(log *slog.Logger, env string, handlers *bootstrap.Handlers) *gin.Engine {
 	if env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
@@ -27,11 +29,12 @@ func NewAppRouter(log *slog.Logger, env string) *gin.Engine {
 	)
 
 	/* App routes */
-
-	// v1 := router.Group("/api/v1")
+	v1 := router.Group("/api/v1")
 
 	/* Health routes (Liveliness and Readiness) */
 	health.HealthRoutes(router)
+
+	permits.PermitRoutes(v1, handlers.Permits)
 
 	return router
 }
