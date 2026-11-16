@@ -3,7 +3,6 @@ package permits
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 	"uuid"
@@ -21,10 +20,10 @@ type PermitService interface {
 }
 
 type permitService struct {
-	repo MemoryRepository
+	repo PermitRepository
 }
 
-func NewPermitService(repo MemoryRepository) PermitService {
+func NewPermitService(repo PermitRepository) PermitService {
 	return &permitService{
 		repo: repo,
 	}
@@ -58,41 +57,33 @@ func (s *permitService) Acquire(ctx context.Context, req AcquireRequest) (*Permi
 	}
 
 	/* Every level must have room. Bounded waiting isn't implemented yet, so a full level always rejects */
-	checks := []struct {
-		scope string
-		key   UsageKey
-		limit int
-	}{
+	checks := []limitCheck{
 		{"global", UsageKey{Resource: req.Resource}, policy.GlobalLimit},
 		{"product", UsageKey{Resource: req.Resource, ProductID: productID}, productLimit},
 		{"tenant", UsageKey{Resource: req.Resource, ProductID: productID, TenantID: tenantID}, tenantLimit},
 	}
 
-	for _, check := range checks {
-		if usage := s.repo.getCurrentResourceUsage(check.key); usage >= check.limit {
-			/* The cause stays out of the response but shows up in the handler's log */
-			cause := fmt.Errorf("%s limit reached for %s: usage %d, limit %d", check.scope, req.Resource, usage, check.limit)
-
-			return nil, apperror.New(http.StatusTooManyRequests, apperror.CodeCapacityExceeded, "No capacity available, retry later", cause, true)
-		}
-	}
-
-	/* Build the permit and store it along with its usage counters */
+	/* Build the permit; the repository decides atomically whether it gets stored */
 	now := time.Now()
 
 	permit := Permit{
-		ID:        uuid.NewV4().String(),
-		ProductID: req.ProductId.String(),
-		TenantID:  req.TenantId.String(),
-		Resource:  req.Resource,
-		Status:    PermitStatusActive,
-		CreatedAt: now,
-		ExpiresAt: now.Add(policy.PermitTTL),
+		ID:             uuid.NewV4().String(),
+		ProductID:      req.ProductId.String(),
+		TenantID:       req.TenantId.String(),
+		Resource:       req.Resource,
+		IdempotencyKey: req.IdempotencyKey,
+		Status:         PermitStatusActive,
+		CreatedAt:      now,
+		ExpiresAt:      now.Add(policy.PermitTTL),
 	}
 
-	s.repo.createPermit(permit)
+	/* On a retry this is the original permit, not the one built above */
+	stored, err := s.repo.acquirePermit(ctx, permit, checks)
+	if err != nil {
+		return nil, err
+	}
 
-	return &permit, nil
+	return &stored, nil
 }
 
 func (s *permitService) Get(ctx context.Context, id string) (*Permit, error) {

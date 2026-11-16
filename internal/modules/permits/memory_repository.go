@@ -1,62 +1,105 @@
 package permits
 
-type MemoryRepository interface {
-	getAllPermits()
-	getPermitById()
-	createPermit(permit Permit)
-	removePermit()
-	renewPermit()
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync"
 
-	getCurrentResourceUsage(key UsageKey) int
+	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
+)
+
+/*
+PermitRepository is what the service depends on. Any storage (memory today, Postgres/Redis later)
+can be plugged in by implementing these methods with the same behavior.
+ctx is first so storages that do I/O can stop on cancellation or timeout; memory ignores it.
+*/
+type PermitRepository interface {
+	getAllPermits(ctx context.Context)
+	getPermitById(ctx context.Context)
+	acquirePermit(ctx context.Context, permit Permit, checks []limitCheck) (Permit, error)
+	removePermit(ctx context.Context)
+	renewPermit(ctx context.Context)
+
+	getCurrentResourceUsage(ctx context.Context, key UsageKey) int
 }
 
 type memoryRepository struct {
-	permits        map[string]Permit     /* Permit.ID ==> permit */
-	requestPermits map[requestKey]string /* idempotency: (product, request) ==> Permit.ID */
-	usage          map[UsageKey]ResourceUsage
+	mux              sync.Mutex
+	permits          map[string]Permit         /* Permit.ID ==> permit */
+	idempotentPermit map[idempotencyKey]string /* (product, idempotency key) ==> Permit.ID */
+	usage            map[UsageKey]ResourceUsage
 }
 
-/* Request IDs are only unique within a product, so the product is part of the key */
-type requestKey struct {
-	ProductID string
-	RequestID string
+/* Idempotency keys are only unique within a product, so the product is part of the key */
+type idempotencyKey struct {
+	ProductID      string
+	IdempotencyKey string
 }
 
 /* Maps must be created with make before writing to them, otherwise Go panics */
-func NewMemoryRepository() MemoryRepository {
+func NewMemoryRepository() PermitRepository {
 	return &memoryRepository{
-		permits:        make(map[string]Permit),
-		requestPermits: make(map[requestKey]string),
-		usage:          make(map[UsageKey]ResourceUsage),
+		permits:          make(map[string]Permit),
+		idempotentPermit: make(map[idempotencyKey]string),
+		usage:            make(map[UsageKey]ResourceUsage),
 	}
 }
 
-func (mem *memoryRepository) getAllPermits() {}
+func (mem *memoryRepository) getAllPermits(ctx context.Context) {}
 
-/* Stores the permit and adds it to the global, product and tenant usage counters */
-func (mem *memoryRepository) createPermit(permit Permit) {
-	mem.permits[permit.ID] = permit
+/*
+Checks every limit and stores the permit as one step, so no other request can slip in between.
+A retry with the same (product, idempotency key) gets the original permit back and changes nothing,
+even when the limits are full now.
+*/
+func (mem *memoryRepository) acquirePermit(ctx context.Context, permit Permit, checks []limitCheck) (Permit, error) {
+	/* Held until return: the check and the create below must not be interleaved with another request */
+	mem.mux.Lock()
+	defer mem.mux.Unlock()
 
-	if permit.RequestID != "" {
-		mem.requestPermits[requestKey{ProductID: permit.ProductID, RequestID: permit.RequestID}] = permit.ID
+	/* Checking if the permit already exists and if does then return that permit instead */
+	key := idempotencyKey{ProductID: permit.ProductID, IdempotencyKey: permit.IdempotencyKey}
+	if existingID, exists := mem.idempotentPermit[key]; exists {
+		return mem.permits[existingID], nil
 	}
 
-	for _, key := range []UsageKey{
+	/* Reading the map directly: calling getCurrentResourceUsage would lock again and deadlock */
+	for _, check := range checks {
+		if usage := mem.usage[check.key].ActivePermits; usage >= check.limit {
+			cause := fmt.Errorf("%s limit reached for %s: usage %d, limit %d", check.scope, permit.Resource, usage, check.limit)
+
+			return Permit{}, apperror.New(http.StatusTooManyRequests, apperror.CodeCapacityExceeded, "No capacity available, retry later", cause, true)
+		}
+	}
+
+	/* Creating the permit */
+	mem.permits[permit.ID] = permit
+	mem.idempotentPermit[key] = permit.ID
+
+	for _, usageKey := range []UsageKey{
 		{Resource: permit.Resource},
 		{Resource: permit.Resource, ProductID: permit.ProductID},
 		{Resource: permit.Resource, ProductID: permit.ProductID, TenantID: permit.TenantID},
 	} {
-		usage := mem.usage[key]
+		usage := mem.usage[usageKey]
 		usage.ActivePermits++
-		mem.usage[key] = usage
+		mem.usage[usageKey] = usage
 	}
+
+	return permit, nil
 }
 
-func (mem *memoryRepository) getPermitById() {}
+func (mem *memoryRepository) getPermitById(ctx context.Context) {
+}
 
-func (mem *memoryRepository) removePermit() {}
-func (mem *memoryRepository) renewPermit()  {}
+func (mem *memoryRepository) removePermit(ctx context.Context) {}
+func (mem *memoryRepository) renewPermit(ctx context.Context)  {}
 
-func (mem *memoryRepository) getCurrentResourceUsage(key UsageKey) int {
+func (mem *memoryRepository) getCurrentResourceUsage(ctx context.Context, key UsageKey) int {
+	/* Reads need the lock too, otherwise they can run while acquirePermit writes the map */
+	mem.mux.Lock()
+	defer mem.mux.Unlock()
+
 	return mem.usage[key].ActivePermits
 }

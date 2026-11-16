@@ -12,6 +12,7 @@ type ResourcePolicy struct {
 	DefaultProductLimit int /* Company's product using shared resource */
 	DefaultTenantLimit  int
 
+	/* Overrides */
 	ProductLimits map[string]int
 	TenantLimits  map[TenantKey]int
 

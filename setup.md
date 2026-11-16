@@ -39,3 +39,7 @@ go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@lat
 # Hot reload
 
 go install github.com/air-verse/air@latest
+
+# Race condition check in docker
+
+docker run --rm -v "${PWD}:/app" -v gomod:/go/pkg/mod -w /app golang:1.27 go test ./internal/modules/permits/ -race -v -count=1 -run test_name

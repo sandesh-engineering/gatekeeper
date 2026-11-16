@@ -11,12 +11,12 @@ const (
 )
 
 type Permit struct {
-	ID        string       `json:"id"` /* UUID: unique across instances, not guessable */
-	ProductID string       `json:"product_id"`
-	TenantID  string       `json:"tenant_id"`
-	Resource  string       `json:"resource"`
-	RequestID string       `json:"request_id,omitempty"`
-	Status    PermitStatus `json:"status"`
+	ID             string       `json:"id"` /* UUID: unique across instances, not guessable */
+	ProductID      string       `json:"product_id"`
+	TenantID       string       `json:"tenant_id"`
+	Resource       string       `json:"resource"`
+	IdempotencyKey string       `json:"idempotency_key,omitempty"`
+	Status         PermitStatus `json:"status"`
 
 	CreatedAt     time.Time  `json:"created_at"` /* Renewals can't extend past CreatedAt + MaxPermitTTL */
 	ExpiresAt     time.Time  `json:"expires_at"`
@@ -37,6 +37,13 @@ type UsageKey struct {
 	TenantID  string
 }
 
+/* One limit the repository must enforce: the counter at key must stay below limit */
+type limitCheck struct {
+	scope string /* "global", "product" or "tenant", used in the error cause */
+	key   UsageKey
+	limit int
+}
+
 type ResourceUsage struct {
 	ActivePermits int
 	Waiters       int /* Checked against MaxWaiters when waiting is enabled */
@@ -55,13 +62,13 @@ AcquisitionRecord describes one acquire decision. It is meant for logs/metrics, 
 deliberately not stored on memoryRepository: an in-memory list would grow without bound.
 */
 type AcquisitionRecord struct {
-	ProductID    string
-	TenantID     string
-	Resource     string
-	RequestID    string
-	PermitID     string /* Set only when granted */
-	Outcome      AcquisitionOutcome
-	ReasonCode   string /* Set only when rejected, e.g. "tenant_limit_reached" */
-	WaitDuration time.Duration
-	OccurredAt   time.Time
+	ProductID      string
+	TenantID       string
+	Resource       string
+	IdempotencyKey string
+	PermitID       string /* Set only when granted */
+	Outcome        AcquisitionOutcome
+	ReasonCode     string /* Set only when rejected, e.g. "tenant_limit_reached" */
+	WaitDuration   time.Duration
+	OccurredAt     time.Time
 }
