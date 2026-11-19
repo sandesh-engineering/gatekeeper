@@ -11,6 +11,7 @@ import (
 	"github.com/sandesh-engineering/gatekeeper.git/internal/config"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/database"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/server"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/bootstrap"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/logger"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/shutdown"
 )
@@ -52,7 +53,7 @@ func main() {
 	)
 
 	/* Router initialization */
-	router := server.NewAppRouter(log, cfg.App.Env)
+	router := server.NewAppRouter(log, cfg.App.Env, bootstrap.NewHandlers(log))
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.App.Port),

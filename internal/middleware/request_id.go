@@ -22,7 +22,7 @@ func RequestId() gin.HandlerFunc {
 
 		requestID := hex.EncodeToString(bytes[:])
 
-		c.Set(requestID, requestID)
+		c.Set(RequestIdKey, requestID)
 		c.Header("X-Request-ID", requestID)
 
 		c.Next()
