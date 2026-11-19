@@ -18,7 +18,7 @@ type PermitRepository interface {
 	getAllPermits(ctx context.Context)
 	getPermitById(ctx context.Context)
 	acquirePermit(ctx context.Context, permit Permit, checks []limitCheck) (Permit, error)
-	removePermit(ctx context.Context)
+	removePermit(ctx context.Context, id string) (string, error)
 	renewPermit(ctx context.Context)
 
 	getCurrentResourceUsage(ctx context.Context, key UsageKey) int
@@ -90,11 +90,38 @@ func (mem *memoryRepository) acquirePermit(ctx context.Context, permit Permit, c
 	return permit, nil
 }
 
-func (mem *memoryRepository) getPermitById(ctx context.Context) {
+func (mem *memoryRepository) removePermit(ctx context.Context, id string) (string, error) {
+	mem.mux.Lock()
+	defer mem.mux.Unlock()
+
+	/* Check if the permit exists */
+	permit, ok := mem.permits[id]
+
+	if !ok {
+		return "", apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Permit not found", nil, true)
+	}
+
+	if permit.Status != PermitStatusActive {
+		return permit.ID, nil
+	}
+
+	for _, usageKey := range []UsageKey{
+		{Resource: permit.Resource},
+		{Resource: permit.Resource, ProductID: permit.ProductID},
+		{Resource: permit.Resource, ProductID: permit.ProductID, TenantID: permit.TenantID},
+	} {
+		usage := mem.usage[usageKey]
+		usage.ActivePermits--
+		mem.usage[usageKey] = usage
+	}
+
+	permit.Status = PermitStatusReleased
+	mem.permits[id] = permit
+
+	return permit.ID, nil
 }
 
-func (mem *memoryRepository) removePermit(ctx context.Context) {}
-func (mem *memoryRepository) renewPermit(ctx context.Context)  {}
+func (mem *memoryRepository) renewPermit(ctx context.Context) {}
 
 func (mem *memoryRepository) getCurrentResourceUsage(ctx context.Context, key UsageKey) int {
 	/* Reads need the lock too, otherwise they can run while acquirePermit writes the map */
@@ -102,4 +129,7 @@ func (mem *memoryRepository) getCurrentResourceUsage(ctx context.Context, key Us
 	defer mem.mux.Unlock()
 
 	return mem.usage[key].ActivePermits
+}
+
+func (mem *memoryRepository) getPermitById(ctx context.Context) {
 }

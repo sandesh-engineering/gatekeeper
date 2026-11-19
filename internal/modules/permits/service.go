@@ -15,7 +15,7 @@ type PermitService interface {
 	List(ctx context.Context) ([]Permit, error)
 	Acquire(ctx context.Context, req AcquireRequest) (*Permit, error)
 	Get(ctx context.Context, id string) (*Permit, error)
-	Release(ctx context.Context, id string) error
+	Release(ctx context.Context, id string) (string, error)
 	Renew(ctx context.Context, id string) (*Permit, error)
 }
 
@@ -90,8 +90,10 @@ func (s *permitService) Get(ctx context.Context, id string) (*Permit, error) {
 	return nil, errNotImplemented
 }
 
-func (s *permitService) Release(ctx context.Context, id string) error {
-	return errNotImplemented
+func (s *permitService) Release(ctx context.Context, id string) (string, error) {
+	released_id, err := s.repo.removePermit(ctx, id)
+
+	return released_id, err
 }
 
 func (s *permitService) Renew(ctx context.Context, id string) (*Permit, error) {

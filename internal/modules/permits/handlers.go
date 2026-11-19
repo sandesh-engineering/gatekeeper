@@ -63,6 +63,34 @@ func (h *PermitHandler) acquirePermit(ctx *gin.Context) {
 }
 
 func (h *PermitHandler) releasePermit(ctx *gin.Context) {
+	log := h.logger.With("request_id", ctx.GetString(middleware.RequestIdKey))
+
+	var param ReleaseRequest
+
+	if err := ctx.ShouldBindUri(&param); err != nil {
+		log.Warn("Request param validation failed", "error", err)
+		ctx.JSON(http.StatusBadRequest, errorResponse("VALIDATION_FAILED", "Request param validation failed", validation.FormatValidationErrors(err)))
+
+		return
+	}
+
+	if _, err := h.permitService.Release(ctx.Request.Context(), param.PermitId.String()); err != nil {
+		/* Expected errors (not found, capacity, ...) carry their own status and safe message */
+		var appErr *apperror.AppError
+		if errors.As(err, &appErr) {
+			log.Warn("Release permit rejected", "error", err)
+			ctx.JSON(appErr.Status, errorResponse(appErr.Code, appErr.Message, nil))
+
+			return
+		}
+
+		log.Error("Release permit failed", "error", err)
+		ctx.JSON(http.StatusInternalServerError, errorResponse("INTERNAL_SERVER_ERROR", "Internal server error", nil))
+
+		return
+	}
+
+	ctx.JSON(http.StatusOK, "Permit released successfully")
 }
 
 func (h *PermitHandler) renewPermit(ctx *gin.Context) {
