@@ -18,6 +18,10 @@ import (
 
 const shutdownTimeout = 10 * time.Second
 
+// @title Gatekeeper API
+// @version 1.0
+// @description Internal distributed admission control service.
+// @BasePath /api/v1
 func main() {
 	/* Initialize the config validation*/
 	cfg, err := config.Load()

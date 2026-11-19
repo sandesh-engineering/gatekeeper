@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 	"uuid"
 
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
@@ -210,11 +211,14 @@ func TestRelease(t *testing.T) {
 		mustAcquire(t, svc, tenant, product, "req-2")
 
 		/* Act */
-		_, err := svc.Release(ctx, first.ID)
+		released, err := svc.Release(ctx, first.ID)
 
 		/* Assert: the release worked, and its slot can be used again */
 		if err != nil {
 			t.Fatalf("release: unexpected error %v", err)
+		}
+		if released.ID != first.ID || released.Status != PermitStatusReleased {
+			t.Errorf("released permit: want %s with status %s, got %s with status %s", first.ID, PermitStatusReleased, released.ID, released.Status)
 		}
 		if got := tenantUsage(repo, tenant, product); got != 2 {
 			t.Errorf("tenant usage after release: want 2, got %d", got)
@@ -236,11 +240,14 @@ func TestRelease(t *testing.T) {
 		}
 
 		/* Act: the same release again, e.g. a client retry */
-		_, err := svc.Release(ctx, permit.ID)
+		again, err := svc.Release(ctx, permit.ID)
 
-		/* Assert: still a success, and the counter didn't drop a second time */
+		/* Assert: still a success showing the released permit, and the counter didn't drop a second time */
 		if err != nil {
 			t.Fatalf("second release: want success, got %v", err)
+		}
+		if again.Status != PermitStatusReleased {
+			t.Errorf("second release status: want %s, got %s", PermitStatusReleased, again.Status)
 		}
 		if got := tenantUsage(repo, tenant, product); got != 0 {
 			t.Errorf("tenant usage after second release: want 0, got %d", got)
@@ -273,6 +280,198 @@ func TestRelease(t *testing.T) {
 		}
 		if got := tenantUsage(repo, tenant, product); got != 0 {
 			t.Errorf("tenant usage: want 0, got %d", got)
+		}
+	})
+}
+
+/* ---------- Bounded waiting ---------- */
+
+func assertCode(t *testing.T, err error, want string) {
+	t.Helper()
+
+	var appErr *apperror.AppError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("want AppError with code %s, got %v", want, err)
+	}
+	if appErr.Code != want {
+		t.Fatalf("want code %s, got %s", want, appErr.Code)
+	}
+}
+
+/* Reads the waiter count straight from the memory repository (tests are in the same package) */
+func waiters(repo PermitRepository) int {
+	mem := repo.(*memoryRepository)
+	mem.mux.Lock()
+	defer mem.mux.Unlock()
+
+	return mem.usage[UsageKey{Resource: testResource}].Waiters
+}
+
+/* Fills a new tenant up to its limit and returns its IDs and its first permit */
+func fullTenant(t *testing.T, svc PermitService) (tenant, product uuid.UUID, first *Permit) {
+	t.Helper()
+
+	tenant, product = uuid.New(), uuid.New()
+	first = mustAcquire(t, svc, tenant, product, "req-0")
+	mustAcquire(t, svc, tenant, product, "req-1")
+	mustAcquire(t, svc, tenant, product, "req-2")
+
+	return tenant, product, first
+}
+
+func waitingRequest(tenant, product uuid.UUID, key string, waitMs int) AcquireRequest {
+	req := requestBuilder(tenant, product, testResource, key)
+	req.WaitTimeoutMs = waitMs
+
+	return req
+}
+
+func TestAcquireWaiting(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("waits and gets a slot freed during the wait", func(t *testing.T) {
+		/* Arrange: a full tenant, and one of its permits released 100ms from now */
+		repo, svc := newService()
+		tenant, product, first := fullTenant(t, svc)
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			time.Sleep(100 * time.Millisecond)
+			if _, err := svc.Release(ctx, first.ID); err != nil {
+				t.Errorf("release during wait: %v", err) /* Errorf is fine in goroutines, Fatalf isn't */
+			}
+		})
+
+		/* Act */
+		permit, err := svc.Acquire(ctx, waitingRequest(tenant, product, "req-3", 2000))
+		wg.Wait()
+
+		/* Assert */
+		if err != nil {
+			t.Fatalf("want a permit after waiting, got %v", err)
+		}
+		if permit.ID == first.ID {
+			t.Errorf("want a new permit, got the released one")
+		}
+		if got := tenantUsage(repo, tenant, product); got != 3 {
+			t.Errorf("tenant usage: want 3, got %d", got)
+		}
+		if got := waiters(repo); got != 0 {
+			t.Errorf("waiters after the wait: want 0, got %d", got)
+		}
+	})
+
+	t.Run("wait times out when no slot frees up", func(t *testing.T) {
+		/* Arrange */
+		repo, svc := newService()
+		tenant, product, _ := fullTenant(t, svc)
+
+		/* Act */
+		start := time.Now()
+		_, err := svc.Acquire(ctx, waitingRequest(tenant, product, "req-3", 100))
+		elapsed := time.Since(start)
+
+		/* Assert: a WAIT_TIMEOUT, and only after actually waiting */
+		assertStatus(t, err, http.StatusTooManyRequests)
+		assertCode(t, err, apperror.CodeWaitTimeout)
+		if elapsed < 100*time.Millisecond {
+			t.Errorf("returned after %s, want at least the 100ms wait", elapsed)
+		}
+		if got := waiters(repo); got != 0 {
+			t.Errorf("waiters after timeout: want 0, got %d", got)
+		}
+	})
+
+	t.Run("cancelling the request stops the wait", func(t *testing.T) {
+		/* Arrange: a context we cancel 50ms in, like a client disconnecting */
+		repo, svc := newService()
+		tenant, product, _ := fullTenant(t, svc)
+		cancelCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		time.AfterFunc(50*time.Millisecond, cancel)
+
+		/* Act: asks for a long wait */
+		start := time.Now()
+		_, err := svc.Acquire(cancelCtx, waitingRequest(tenant, product, "req-3", 2000))
+		elapsed := time.Since(start)
+
+		/* Assert: stopped by the cancel, long before the 2s wait */
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("want context.Canceled, got %v", err)
+		}
+		if elapsed > time.Second {
+			t.Errorf("returned after %s, want soon after the cancel", elapsed)
+		}
+		if got := waiters(repo); got != 0 {
+			t.Errorf("waiters after cancel: want 0, got %d", got)
+		}
+	})
+
+	t.Run("resource without waiting rejects immediately", func(t *testing.T) {
+		/* Arrange: database-export has waiting disabled and a tenant limit of 2 */
+		_, svc := newService()
+		tenant, product := uuid.New(), uuid.New()
+		for i := range 2 {
+			if _, err := svc.Acquire(ctx, requestBuilder(tenant, product, "database-export", fmt.Sprint("req-", i))); err != nil {
+				t.Fatalf("setup: acquire %d: %v", i, err)
+			}
+		}
+		req := requestBuilder(tenant, product, "database-export", "req-2")
+		req.WaitTimeoutMs = 2000
+
+		/* Act */
+		start := time.Now()
+		_, err := svc.Acquire(ctx, req)
+		elapsed := time.Since(start)
+
+		/* Assert: the asked-for wait is ignored */
+		assertCode(t, err, apperror.CodeCapacityExceeded)
+		if elapsed > 500*time.Millisecond {
+			t.Errorf("returned after %s, want an immediate rejection", elapsed)
+		}
+	})
+
+	t.Run("full waiting line rejects new waiters immediately", func(t *testing.T) {
+		/* Arrange: pdf-parsing allows 100 waiters; fill the line with requests we can cancel later */
+		repo, svc := newService()
+		tenant, product, _ := fullTenant(t, svc)
+		waitCtx, cancelWaiters := context.WithCancel(ctx)
+		defer cancelWaiters()
+
+		var wg sync.WaitGroup
+		for i := range 100 {
+			wg.Go(func() {
+				svc.Acquire(waitCtx, waitingRequest(tenant, product, fmt.Sprint("waiter-", i), 5000))
+			})
+		}
+
+		/* Wait (max 2s) until all 100 have taken their slot */
+		deadline := time.Now().Add(2 * time.Second)
+		for waiters(repo) < 100 {
+			if time.Now().After(deadline) {
+				cancelWaiters()
+				wg.Wait()
+				t.Fatalf("setup: only %d of 100 waiters registered", waiters(repo))
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		/* Act: the 101st wants to wait too */
+		start := time.Now()
+		_, err := svc.Acquire(ctx, waitingRequest(tenant, product, "waiter-101", 5000))
+		elapsed := time.Since(start)
+
+		/* Assert: rejected right away, without waiting */
+		assertCode(t, err, apperror.CodeCapacityExceeded)
+		if elapsed > 500*time.Millisecond {
+			t.Errorf("returned after %s, want an immediate rejection", elapsed)
+		}
+
+		/* Cleanup check: once the waiters are cancelled, every slot is given back */
+		cancelWaiters()
+		wg.Wait()
+		if got := waiters(repo); got != 0 {
+			t.Errorf("waiters after cancelling all: want 0, got %d", got)
 		}
 	})
 }

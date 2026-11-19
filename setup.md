@@ -43,3 +43,13 @@ go install github.com/air-verse/air@latest
 # Race condition check in docker
 
 docker run --rm -v "${PWD}:/app" -v gomod:/go/pkg/mod -w /app golang:1.27 go test ./internal/modules/permits/ -race -v -count=1 -run test_name
+
+# Swagger
+
+go install github.com/swaggo/swag/cmd/swag@latest
+
+go get github.com/swaggo/gin-swagger
+go get github.com/swaggo/files
+
+swag init -g cmd/api/main.go // Handlers in the main
+swag init -g cmd/api/main.go --parseInternal // Handlers inside package

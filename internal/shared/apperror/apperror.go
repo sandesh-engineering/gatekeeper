@@ -7,6 +7,7 @@ const (
 	CodeBadRequest = "BAD_REQUEST"
 
 	CodeCapacityExceeded = "CAPACITY_EXCEEDED"
+	CodeWaitTimeout      = "WAIT_TIMEOUT"
 )
 
 // AppError is an error that knows how it should be shown to the client.
