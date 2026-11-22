@@ -53,3 +53,5 @@ go get github.com/swaggo/files
 
 swag init -g cmd/api/main.go // Handlers in the main
 swag init -g cmd/api/main.go --parseInternal // Handlers inside package
+
+go install github.com/pressly/goose/v3/cmd/goose@latest
