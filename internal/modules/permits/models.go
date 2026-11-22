@@ -16,7 +16,7 @@ type Permit struct {
 	TenantID       string       `json:"tenant_id"`
 	Resource       string       `json:"resource"`
 	IdempotencyKey string       `json:"idempotency_key,omitempty"`
-	Status         PermitStatus `json:"status"`
+	Status         PermitStatus `json:"status" enums:"active,released,expired"`
 
 	CreatedAt     time.Time  `json:"created_at"` /* Renewals can't extend past CreatedAt + MaxPermitTTL */
 	ExpiresAt     time.Time  `json:"expires_at"`
