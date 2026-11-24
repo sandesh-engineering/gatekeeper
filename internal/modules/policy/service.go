@@ -2,8 +2,9 @@ package policy
 
 import (
 	"context"
-)
 
+	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
+)
 
 type PolicyService interface {
 	GetPolicy(ctx context.Context, id string) (*Policy, error)
@@ -23,11 +24,31 @@ func NewPolicyService(repo PolicyRepository) PolicyService {
 }
 
 func (s *policyService) GetPolicy(ctx context.Context, id string) (*Policy, error) {
-	return s.repo.GetPolicy(ctx, id)
+	return s.repo.GetPolicyById(ctx, id)
 }
 
 func (s *policyService) CreatePolicy(ctx context.Context, policy *Policy) (*Policy, error) {
-	return s.repo.CreatePolicy(ctx, policy)
+	newPolicy := Policy {
+		Name: policy.Name,
+		Description: policy.Description,
+		GlobalLimit: policy.GlobalLimit,
+		DefaultProductLimit: policy.DefaultProductLimit,
+		DefaultTenantLimit: policy.DefaultTenantLimit,
+		PermitTTL: policy.PermitTTL,
+		AllowRenewal: policy.AllowRenewal,
+		MaxPermitTTL: policy.MaxPermitTTL,
+		WaitingEnabled: policy.WaitingEnabled,
+		MaxWaitDuration: policy.MaxWaitDuration,
+		MaxWaiters: policy.MaxWaiters,
+	}
+
+	created, err := s.repo.CreatePolicy(ctx, &newPolicy)
+
+	if err != nil && apperror.IsPolicyNameConflict(err) {
+		return nil, err
+	}
+
+	return created, nil
 }
 
 func (s *policyService) UpdatePolicy(ctx context.Context, id string, policy *Policy) (*Policy, error) {

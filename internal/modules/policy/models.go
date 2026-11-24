@@ -4,7 +4,7 @@ import "time"
 
 type Policy struct {
     ID                  string    `json:"id" gorm:"type:uuid;primaryKey"`
-    Name                string    `json:"name" gorm:"type:varchar(255);not null"`
+    Name                string    `json:"name" gorm:"type:varchar(255);not null;uniqueIndex:idx_policy_name"`
     Description         string    `json:"description,omitempty" gorm:"type:text"`
     GlobalLimit         int       `json:"global_limit" gorm:"not null"`
     DefaultProductLimit int       `json:"default_product_limit" gorm:"not null"`
