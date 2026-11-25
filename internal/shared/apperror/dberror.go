@@ -7,9 +7,9 @@ import (
 )
 
 func IsPolicyNameConflict(err error) bool {
-    var pgErr *pgconn.PgError
+	var pgErr *pgconn.PgError
 
-    return errors.As(err, &pgErr) &&
-        pgErr.Code == "23505" &&
-        pgErr.ConstraintName == "idx_policy_name"
+	return errors.As(err, &pgErr) &&
+		pgErr.Code == "23505" &&
+		pgErr.ConstraintName == "idx_policy_name"
 }

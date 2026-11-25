@@ -8,8 +8,6 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-
-
 type PolicyRepository interface {
 	GetPolicyById(ctx context.Context, id string) (*Policy, error)
 	GetPolicyByName(ctx context.Context, name string) (*Policy, error)
@@ -18,11 +16,14 @@ type PolicyRepository interface {
 	UpdatePolicy(ctx context.Context, id string, policy *Policy) (*Policy, error)
 	DeletePolicy(ctx context.Context, id string) error
 }
+
+var ErrPolicyNotFound = errors.New("Policy not found")
+
 type policyRepository struct {
 	db *gorm.DB
 }
 
-func NewPolicyRepository(db *gorm.DB) *policyRepository {
+func NewPolicyRepository(db *gorm.DB) PolicyRepository {
 	return &policyRepository{
 		db: db,
 	}
@@ -30,8 +31,11 @@ func NewPolicyRepository(db *gorm.DB) *policyRepository {
 
 func (r *policyRepository) GetPolicyById(ctx context.Context, id string) (*Policy, error) {
 	var policy Policy
-	
-	err := r.db.WithContext(ctx).Select("id", "name", "description", "global_limit").First(&policy, id).Error
+
+	err := r.db.WithContext(ctx).First(&policy, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrPolicyNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +57,10 @@ func (r *policyRepository) GetAllPolicies(ctx context.Context) ([]*Policy, error
 func (r *policyRepository) GetPolicyByName(ctx context.Context, name string) (*Policy, error) {
 	var policy Policy
 
-	err:= r.db.WithContext(ctx).Select("id", "name", "description", "global_limit").Where("name = ?", name).First(&policy).Error
+	err := r.db.WithContext(ctx).First(&policy, "name = ?", name).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrPolicyNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -61,40 +68,38 @@ func (r *policyRepository) GetPolicyByName(ctx context.Context, name string) (*P
 	return &policy, nil
 }
 
+/* The ID comes from the column default and GORM reads it back (RETURNING), so policy is complete after Create */
 func (r *policyRepository) CreatePolicy(ctx context.Context, policy *Policy) (*Policy, error) {
-	createErr := r.db.WithContext(ctx).Create(policy).Error
-
-	if createErr != nil {
-		return nil, createErr
+	if err := r.db.WithContext(ctx).Create(policy).Error; err != nil {
+		return nil, err
 	}
 
-	rec, _ := r.GetPolicyByName(ctx, policy.Name)
-	
-	return rec, nil
+	return policy, nil
 }
 
-var ErrPolicyNotFound = errors.New("policy not found")
+/*
+Replaces every column except id and created_at.
+Select("*") makes GORM write zero values too (false, 0), which a plain Updates(struct) would skip.
+RETURNING fills policy with the row as stored.
+*/
+func (r *policyRepository) UpdatePolicy(ctx context.Context, id string, policy *Policy) (*Policy, error) {
+	policy.ID = id
 
-func (r *policyRepository) UpdatePolicy(ctx context.Context, id string, policy map[string]interface{}) (*Policy, error) {
-	var updated Policy
 	result := r.db.WithContext(ctx).
-		Model(&updated).
-		Clauses(clause.Returning{
-			Columns: []clause.Column{
-				{Name: "id"},
-				{Name: "name"},
-				{Name: "updated_at"},},
-		}). 
-		Where("id = ?", id).
+		Model(policy).
+		Clauses(clause.Returning{}).
+		Select("*").
+		Omit("id", "created_at").
 		Updates(policy)
 
 	if result.Error != nil {
 		return nil, result.Error
 	}
 	if result.RowsAffected == 0 {
-		return nil, ErrPolicyNotFound 
+		return nil, ErrPolicyNotFound
 	}
-	return &updated, nil
+
+	return policy, nil
 }
 
 func (r *policyRepository) DeletePolicy(ctx context.Context, id string) error {
@@ -104,6 +109,9 @@ func (r *policyRepository) DeletePolicy(ctx context.Context, id string) error {
 
 	if result.Error != nil {
 		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrPolicyNotFound
 	}
 
 	return nil
