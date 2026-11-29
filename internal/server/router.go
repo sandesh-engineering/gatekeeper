@@ -12,6 +12,7 @@ import (
 	"github.com/sandesh-engineering/gatekeeper.git/internal/middleware"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/health"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/permits"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/policy"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/bootstrap"
 )
 
@@ -42,6 +43,7 @@ func NewAppRouter(log *slog.Logger, env string, handlers *bootstrap.Handlers) *g
 	health.HealthRoutes(router)
 
 	permits.PermitRoutes(v1, handlers.Permits)
+	policy.PolicyRoutes(v1, handlers.Policy)
 
 	return router
 }

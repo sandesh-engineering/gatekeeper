@@ -174,9 +174,386 @@ const docTemplate = `{
                     }
                 }
             }
+        },
+        "/policies": {
+            "get": {
+                "description": "Returns every admission policy, sorted by name. An empty list when there are none.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Policies"
+                ],
+                "summary": "List policies",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/policy.Policy"
+                            }
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Creates the admission policy for a resource. The name is the resource it applies to and must be unique.\nProduct and tenant limits cannot exceed the global limit, max_permit_ttl must be at least permit_ttl,\nand max_wait_duration and max_waiters are required when waiting_enabled is true.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Policies"
+                ],
+                "summary": "Create a policy",
+                "parameters": [
+                    {
+                        "description": "The policy to create",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/policy.CreatePolicyRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Created",
+                        "schema": {
+                            "$ref": "#/definitions/policy.Policy"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_FAILED: the body is missing fields or has invalid values (see details). BAD_REQUEST: the limits contradict each other",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "CONFLICT: a policy with this name already exists",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/policies/{id}": {
+            "get": {
+                "description": "Returns the admission policy with the given ID.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Policies"
+                ],
+                "summary": "Get a policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Policy ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/policy.Policy"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_FAILED: the ID is not a valid UUID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no policy with this ID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "Replaces every field of the policy; fields left out are set to their zero value. Same rules as create.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Policies"
+                ],
+                "summary": "Replace a policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Policy ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The full policy",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/policy.UpdatePolicyRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/policy.Policy"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_FAILED: invalid ID or body (see details). BAD_REQUEST: the limits contradict each other",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no policy with this ID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "CONFLICT: another policy already has this name",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Deletes the policy with the given ID.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Policies"
+                ],
+                "summary": "Delete a policy",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Policy ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "Policy deleted",
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_FAILED: the ID is not a valid UUID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no policy with this ID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            }
         }
     },
     "definitions": {
+        "httpx.ErrorBody": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "description": "Stable, machine-readable: branch on this, not on message",
+                    "type": "string",
+                    "example": "NOT_FOUND"
+                },
+                "details": {
+                    "description": "Only for VALIDATION_FAILED: field name =\u003e failed rule",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "message": {
+                    "type": "string",
+                    "example": "Resource not found"
+                }
+            }
+        },
+        "httpx.ErrorResponse": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "$ref": "#/definitions/httpx.ErrorBody"
+                }
+            }
+        },
         "permits.AcquireRequest": {
             "type": "object",
             "required": [
@@ -303,6 +680,228 @@ const docTemplate = `{
                 "PermitStatusReleased",
                 "PermitStatusExpired"
             ]
+        },
+        "policy.CreatePolicyRequest": {
+            "type": "object",
+            "required": [
+                "default_product_limit",
+                "default_tenant_limit",
+                "global_limit",
+                "max_permit_ttl",
+                "name",
+                "permit_ttl"
+            ],
+            "properties": {
+                "allow_renewal": {
+                    "description": "Whether a holder may extend its permit",
+                    "type": "boolean",
+                    "example": true
+                },
+                "default_product_limit": {
+                    "description": "Max concurrent permits per product; at most global_limit",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 15
+                },
+                "default_tenant_limit": {
+                    "description": "Max concurrent permits per tenant of a product; at most global_limit",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 3
+                },
+                "description": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "example": "Parsing uploaded PDF files"
+                },
+                "global_limit": {
+                    "description": "Max concurrent permits for the resource across everyone",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 30
+                },
+                "max_permit_ttl": {
+                    "description": "Seconds a permit may live in total, renewals included; at least permit_ttl",
+                    "type": "integer",
+                    "example": 600
+                },
+                "max_wait_duration": {
+                    "description": "Milliseconds a request may wait at most; required when waiting is enabled",
+                    "type": "integer",
+                    "minimum": 0,
+                    "example": 5000
+                },
+                "max_waiters": {
+                    "description": "Requests allowed to wait at once; required when waiting is enabled",
+                    "type": "integer",
+                    "minimum": 0,
+                    "example": 100
+                },
+                "name": {
+                    "description": "Resource name the policy applies to; unique",
+                    "type": "string",
+                    "maxLength": 64,
+                    "minLength": 3,
+                    "example": "pdf-parsing"
+                },
+                "permit_ttl": {
+                    "description": "Seconds a permit lives before it expires",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 120
+                },
+                "waiting_enabled": {
+                    "description": "Whether requests may wait for a free slot",
+                    "type": "boolean",
+                    "example": true
+                }
+            }
+        },
+        "policy.Policy": {
+            "type": "object",
+            "properties": {
+                "allow_renewal": {
+                    "description": "Whether a holder may extend its permit",
+                    "type": "boolean",
+                    "example": true
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "default_product_limit": {
+                    "description": "Max concurrent permits per product",
+                    "type": "integer",
+                    "example": 15
+                },
+                "default_tenant_limit": {
+                    "description": "Max concurrent permits per tenant of a product",
+                    "type": "integer",
+                    "example": 3
+                },
+                "description": {
+                    "type": "string",
+                    "example": "Parsing uploaded PDF files"
+                },
+                "global_limit": {
+                    "description": "Max concurrent permits for the resource across everyone",
+                    "type": "integer",
+                    "example": 30
+                },
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "example": "3f6c2a9e-8b1d-4c7a-9e2f-5d4b3a2c1e0f"
+                },
+                "max_permit_ttl": {
+                    "description": "Seconds a permit may live in total, renewals included",
+                    "type": "integer",
+                    "example": 600
+                },
+                "max_wait_duration": {
+                    "description": "Milliseconds a request may wait at most",
+                    "type": "integer",
+                    "example": 5000
+                },
+                "max_waiters": {
+                    "description": "Requests allowed to wait at once",
+                    "type": "integer",
+                    "example": 100
+                },
+                "name": {
+                    "description": "Resource name the policy applies to; unique",
+                    "type": "string",
+                    "example": "pdf-parsing"
+                },
+                "permit_ttl": {
+                    "description": "Seconds a permit lives before it expires",
+                    "type": "integer",
+                    "example": 120
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "waiting_enabled": {
+                    "description": "Whether requests may wait for a free slot",
+                    "type": "boolean",
+                    "example": true
+                }
+            }
+        },
+        "policy.UpdatePolicyRequest": {
+            "type": "object",
+            "required": [
+                "default_product_limit",
+                "default_tenant_limit",
+                "global_limit",
+                "max_permit_ttl",
+                "name",
+                "permit_ttl"
+            ],
+            "properties": {
+                "allow_renewal": {
+                    "description": "Whether a holder may extend its permit",
+                    "type": "boolean",
+                    "example": true
+                },
+                "default_product_limit": {
+                    "description": "Max concurrent permits per product; at most global_limit",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 15
+                },
+                "default_tenant_limit": {
+                    "description": "Max concurrent permits per tenant of a product; at most global_limit",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 3
+                },
+                "description": {
+                    "type": "string",
+                    "maxLength": 255,
+                    "example": "Parsing uploaded PDF files"
+                },
+                "global_limit": {
+                    "description": "Max concurrent permits for the resource across everyone",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 30
+                },
+                "max_permit_ttl": {
+                    "description": "Seconds a permit may live in total, renewals included; at least permit_ttl",
+                    "type": "integer",
+                    "example": 600
+                },
+                "max_wait_duration": {
+                    "description": "Milliseconds a request may wait at most; required when waiting is enabled",
+                    "type": "integer",
+                    "minimum": 0,
+                    "example": 5000
+                },
+                "max_waiters": {
+                    "description": "Requests allowed to wait at once; required when waiting is enabled",
+                    "type": "integer",
+                    "minimum": 0,
+                    "example": 100
+                },
+                "name": {
+                    "description": "Resource name the policy applies to; unique",
+                    "type": "string",
+                    "maxLength": 64,
+                    "minLength": 3,
+                    "example": "pdf-parsing"
+                },
+                "permit_ttl": {
+                    "description": "Seconds a permit lives before it expires",
+                    "type": "integer",
+                    "minimum": 1,
+                    "example": 120
+                },
+                "waiting_enabled": {
+                    "description": "Whether requests may wait for a free slot",
+                    "type": "boolean",
+                    "example": true
+                }
+            }
         }
     }
 }`
