@@ -4,11 +4,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func PermitRoutes(router gin.IRouter, policyHandler *PolicyHandler) {
-	r := router.Group("/policy")
+func PolicyRoutes(router gin.IRouter, policyHandler *PolicyHandler) {
+	r := router.Group("/policies")
 
+	r.GET("", policyHandler.listPolicies)
 	r.GET("/:id", policyHandler.getPolicy)
-	r.POST("/", policyHandler.createPolicy)
+	r.POST("", policyHandler.createPolicy)
 	r.PUT("/:id", policyHandler.updatePolicy)
 	r.DELETE("/:id", policyHandler.deletePolicy)
 }

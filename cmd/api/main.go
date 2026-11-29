@@ -57,7 +57,7 @@ func main() {
 	)
 
 	/* Router initialization */
-	router := server.NewAppRouter(log, cfg.App.Env, bootstrap.NewHandlers(log))
+	router := server.NewAppRouter(log, cfg.App.Env, bootstrap.NewHandlers(log, db))
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.App.Port),

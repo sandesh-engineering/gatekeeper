@@ -44,9 +44,10 @@ func (r *policyRepository) GetPolicyById(ctx context.Context, id string) (*Polic
 }
 
 func (r *policyRepository) GetAllPolicies(ctx context.Context) ([]*Policy, error) {
-	var policies []*Policy
+	/* Non-nil so an empty table is sent as [] and not null */
+	policies := []*Policy{}
 
-	err := r.db.WithContext(ctx).Select("id", "name", "description").Find(&policies).Error
+	err := r.db.WithContext(ctx).Order("name").Find(&policies).Error
 	if err != nil {
 		return nil, err
 	}

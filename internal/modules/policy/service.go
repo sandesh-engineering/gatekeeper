@@ -9,7 +9,9 @@ import (
 )
 
 type PolicyService interface {
+	ListPolicies(ctx context.Context) ([]*Policy, error)
 	GetPolicy(ctx context.Context, id string) (*Policy, error)
+	GetPolicyByName(ctx context.Context, name string) (*Policy, error)
 	CreatePolicy(ctx context.Context, policy *Policy) (*Policy, error)
 	UpdatePolicy(ctx context.Context, id string, policy *Policy) (*Policy, error)
 	DeletePolicy(ctx context.Context, id string) error
@@ -25,8 +27,22 @@ func NewPolicyService(repo PolicyRepository) PolicyService {
 	}
 }
 
+func (s *policyService) ListPolicies(ctx context.Context) ([]*Policy, error) {
+	return s.repo.GetAllPolicies(ctx)
+}
+
 func (s *policyService) GetPolicy(ctx context.Context, id string) (*Policy, error) {
 	policy, err := s.repo.GetPolicyById(ctx, id)
+	if err != nil {
+		return nil, mapRepoError(err)
+	}
+
+	return policy, nil
+}
+
+/* The name is the resource the policy applies to */
+func (s *policyService) GetPolicyByName(ctx context.Context, name string) (*Policy, error) {
+	policy, err := s.repo.GetPolicyByName(ctx, name)
 	if err != nil {
 		return nil, mapRepoError(err)
 	}

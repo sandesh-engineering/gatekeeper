@@ -1,5 +1,25 @@
 basePath: /api/v1
 definitions:
+  httpx.ErrorBody:
+    properties:
+      code:
+        description: 'Stable, machine-readable: branch on this, not on message'
+        example: NOT_FOUND
+        type: string
+      details:
+        additionalProperties:
+          type: string
+        description: 'Only for VALIDATION_FAILED: field name => failed rule'
+        type: object
+      message:
+        example: Resource not found
+        type: string
+    type: object
+  httpx.ErrorResponse:
+    properties:
+      error:
+        $ref: '#/definitions/httpx.ErrorBody'
+    type: object
   permits.AcquireRequest:
     properties:
       idempotency_key:
@@ -93,6 +113,188 @@ definitions:
     - PermitStatusActive
     - PermitStatusReleased
     - PermitStatusExpired
+  policy.CreatePolicyRequest:
+    properties:
+      allow_renewal:
+        description: Whether a holder may extend its permit
+        example: true
+        type: boolean
+      default_product_limit:
+        description: Max concurrent permits per product; at most global_limit
+        example: 15
+        minimum: 1
+        type: integer
+      default_tenant_limit:
+        description: Max concurrent permits per tenant of a product; at most global_limit
+        example: 3
+        minimum: 1
+        type: integer
+      description:
+        example: Parsing uploaded PDF files
+        maxLength: 255
+        type: string
+      global_limit:
+        description: Max concurrent permits for the resource across everyone
+        example: 30
+        minimum: 1
+        type: integer
+      max_permit_ttl:
+        description: Seconds a permit may live in total, renewals included; at least
+          permit_ttl
+        example: 600
+        type: integer
+      max_wait_duration:
+        description: Milliseconds a request may wait at most; required when waiting
+          is enabled
+        example: 5000
+        minimum: 0
+        type: integer
+      max_waiters:
+        description: Requests allowed to wait at once; required when waiting is enabled
+        example: 100
+        minimum: 0
+        type: integer
+      name:
+        description: Resource name the policy applies to; unique
+        example: pdf-parsing
+        maxLength: 64
+        minLength: 3
+        type: string
+      permit_ttl:
+        description: Seconds a permit lives before it expires
+        example: 120
+        minimum: 1
+        type: integer
+      waiting_enabled:
+        description: Whether requests may wait for a free slot
+        example: true
+        type: boolean
+    required:
+    - default_product_limit
+    - default_tenant_limit
+    - global_limit
+    - max_permit_ttl
+    - name
+    - permit_ttl
+    type: object
+  policy.Policy:
+    properties:
+      allow_renewal:
+        description: Whether a holder may extend its permit
+        example: true
+        type: boolean
+      created_at:
+        type: string
+      default_product_limit:
+        description: Max concurrent permits per product
+        example: 15
+        type: integer
+      default_tenant_limit:
+        description: Max concurrent permits per tenant of a product
+        example: 3
+        type: integer
+      description:
+        example: Parsing uploaded PDF files
+        type: string
+      global_limit:
+        description: Max concurrent permits for the resource across everyone
+        example: 30
+        type: integer
+      id:
+        example: 3f6c2a9e-8b1d-4c7a-9e2f-5d4b3a2c1e0f
+        format: uuid
+        type: string
+      max_permit_ttl:
+        description: Seconds a permit may live in total, renewals included
+        example: 600
+        type: integer
+      max_wait_duration:
+        description: Milliseconds a request may wait at most
+        example: 5000
+        type: integer
+      max_waiters:
+        description: Requests allowed to wait at once
+        example: 100
+        type: integer
+      name:
+        description: Resource name the policy applies to; unique
+        example: pdf-parsing
+        type: string
+      permit_ttl:
+        description: Seconds a permit lives before it expires
+        example: 120
+        type: integer
+      updated_at:
+        type: string
+      waiting_enabled:
+        description: Whether requests may wait for a free slot
+        example: true
+        type: boolean
+    type: object
+  policy.UpdatePolicyRequest:
+    properties:
+      allow_renewal:
+        description: Whether a holder may extend its permit
+        example: true
+        type: boolean
+      default_product_limit:
+        description: Max concurrent permits per product; at most global_limit
+        example: 15
+        minimum: 1
+        type: integer
+      default_tenant_limit:
+        description: Max concurrent permits per tenant of a product; at most global_limit
+        example: 3
+        minimum: 1
+        type: integer
+      description:
+        example: Parsing uploaded PDF files
+        maxLength: 255
+        type: string
+      global_limit:
+        description: Max concurrent permits for the resource across everyone
+        example: 30
+        minimum: 1
+        type: integer
+      max_permit_ttl:
+        description: Seconds a permit may live in total, renewals included; at least
+          permit_ttl
+        example: 600
+        type: integer
+      max_wait_duration:
+        description: Milliseconds a request may wait at most; required when waiting
+          is enabled
+        example: 5000
+        minimum: 0
+        type: integer
+      max_waiters:
+        description: Requests allowed to wait at once; required when waiting is enabled
+        example: 100
+        minimum: 0
+        type: integer
+      name:
+        description: Resource name the policy applies to; unique
+        example: pdf-parsing
+        maxLength: 64
+        minLength: 3
+        type: string
+      permit_ttl:
+        description: Seconds a permit lives before it expires
+        example: 120
+        minimum: 1
+        type: integer
+      waiting_enabled:
+        description: Whether requests may wait for a free slot
+        example: true
+        type: boolean
+    required:
+    - default_product_limit
+    - default_tenant_limit
+    - global_limit
+    - max_permit_ttl
+    - name
+    - permit_ttl
+    type: object
 info:
   contact: {}
   description: Internal distributed admission control service.
@@ -216,4 +418,243 @@ paths:
       summary: Acquire a permit
       tags:
       - Permits
+  /policies:
+    get:
+      description: Returns every admission policy, sorted by name. An empty list when
+        there are none.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            items:
+              $ref: '#/definitions/policy.Policy'
+            type: array
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: List policies
+      tags:
+      - Policies
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Creates the admission policy for a resource. The name is the resource it applies to and must be unique.
+        Product and tenant limits cannot exceed the global limit, max_permit_ttl must be at least permit_ttl,
+        and max_wait_duration and max_waiters are required when waiting_enabled is true.
+      parameters:
+      - description: The policy to create
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/policy.CreatePolicyRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/policy.Policy'
+        "400":
+          description: 'VALIDATION_FAILED: the body is missing fields or has invalid
+            values (see details). BAD_REQUEST: the limits contradict each other'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "409":
+          description: 'CONFLICT: a policy with this name already exists'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: Create a policy
+      tags:
+      - Policies
+  /policies/{id}:
+    delete:
+      description: Deletes the policy with the given ID.
+      parameters:
+      - description: Policy ID
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: Policy deleted
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+        "400":
+          description: 'VALIDATION_FAILED: the ID is not a valid UUID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "404":
+          description: 'NOT_FOUND: no policy with this ID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: Delete a policy
+      tags:
+      - Policies
+    get:
+      description: Returns the admission policy with the given ID.
+      parameters:
+      - description: Policy ID
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/policy.Policy'
+        "400":
+          description: 'VALIDATION_FAILED: the ID is not a valid UUID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "404":
+          description: 'NOT_FOUND: no policy with this ID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: Get a policy
+      tags:
+      - Policies
+    put:
+      consumes:
+      - application/json
+      description: Replaces every field of the policy; fields left out are set to
+        their zero value. Same rules as create.
+      parameters:
+      - description: Policy ID
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: The full policy
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/policy.UpdatePolicyRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/policy.Policy'
+        "400":
+          description: 'VALIDATION_FAILED: invalid ID or body (see details). BAD_REQUEST:
+            the limits contradict each other'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "404":
+          description: 'NOT_FOUND: no policy with this ID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "409":
+          description: 'CONFLICT: another policy already has this name'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: Replace a policy
+      tags:
+      - Policies
 swagger: "2.0"

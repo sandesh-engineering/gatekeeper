@@ -11,6 +11,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/policy"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
 )
 
@@ -27,7 +28,36 @@ func requestBuilder(tenantId uuid.UUID, productId uuid.UUID, resource string, id
 func newService() (PermitRepository, PermitService) {
 	repo := NewMemoryRepository()
 
-	return repo, NewPermitService(repo)
+	return repo, NewPermitService(repo, testPolicies)
+}
+
+/* Stands in for the policy module; same values as seeds/00001_seed_policies.sql */
+type stubPolicies map[string]*policy.Policy
+
+func (s stubPolicies) GetPolicyByName(_ context.Context, name string) (*policy.Policy, error) {
+	if p, ok := s[name]; ok {
+		return p, nil
+	}
+
+	return nil, policy.ErrPolicyNotFound
+}
+
+var testPolicies = stubPolicies{
+	"pdf-parsing": {
+		Name: "pdf-parsing", GlobalLimit: 30, DefaultProductLimit: 15, DefaultTenantLimit: 3,
+		PermitTTL: 120, AllowRenewal: true, MaxPermitTTL: 600,
+		WaitingEnabled: true, MaxWaitDuration: 5000, MaxWaiters: 100,
+	},
+	"embedding-generation": {
+		Name: "embedding-generation", GlobalLimit: 20, DefaultProductLimit: 10, DefaultTenantLimit: 2,
+		PermitTTL: 180, AllowRenewal: true, MaxPermitTTL: 900,
+		WaitingEnabled: true, MaxWaitDuration: 5000, MaxWaiters: 50,
+	},
+	"database-export": {
+		Name: "database-export", GlobalLimit: 20, DefaultProductLimit: 5, DefaultTenantLimit: 2,
+		PermitTTL: 300, AllowRenewal: true, MaxPermitTTL: 1800,
+		WaitingEnabled: false, MaxWaitDuration: 10000, MaxWaiters: 30,
+	},
 }
 
 func assertStatus(t *testing.T, err error, want int) {

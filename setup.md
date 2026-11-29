@@ -55,5 +55,11 @@ swag init -g cmd/api/main.go // Handlers in the main
 swag init -g cmd/api/main.go --parseInternal // Handlers inside package
 
 go install github.com/pressly/goose/v3/cmd/goose@latest
-export DATABASE_URL="postgres://postgres:local_dev_password@localhost:5432/gatekeeper?sslmode=disable"
+# Build the URL from .env so it always matches the database container's user and password
+set -a; source .env; set +a
+export DATABASE_URL="postgres://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME?sslmode=$DB_SSLMODE"
 goose -dir migrations postgres "$DATABASE_URL" status or up or down
+
+# Seed data (run after migrations; seeds are not tracked as schema versions)
+
+goose -dir seeds -no-versioning postgres "$DATABASE_URL" up

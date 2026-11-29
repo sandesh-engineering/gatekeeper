@@ -8,8 +8,8 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/policy"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
-	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/constants"
 )
 
 type PermitService interface {
@@ -20,13 +20,20 @@ type PermitService interface {
 	Renew(ctx context.Context, id string) (*Permit, error)
 }
 
-type permitService struct {
-	repo PermitRepository
+/* What permits needs from the policy module: the policy for a resource (policy name = resource) */
+type PolicyReader interface {
+	GetPolicyByName(ctx context.Context, name string) (*policy.Policy, error)
 }
 
-func NewPermitService(repo PermitRepository) PermitService {
+type permitService struct {
+	repo     PermitRepository
+	policies PolicyReader
+}
+
+func NewPermitService(repo PermitRepository, policies PolicyReader) PermitService {
 	return &permitService{
-		repo: repo,
+		repo:     repo,
+		policies: policies,
 	}
 }
 
@@ -38,30 +45,22 @@ func (s *permitService) List(ctx context.Context) ([]Permit, error) {
 
 func (s *permitService) Acquire(ctx context.Context, req AcquireRequest) (*Permit, error) {
 	/* Getting the relevant policy for given resource */
-	policy, exists := constants.GetPolicy(req.Resource)
-	if !exists {
-		return nil, apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Unknown resource", nil, true)
+	resPolicy, err := s.policies.GetPolicyByName(ctx, req.Resource)
+	if errors.Is(err, policy.ErrPolicyNotFound) {
+		return nil, apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Unknown resource", err, true)
+	}
+	if err != nil {
+		return nil, err
 	}
 
 	productID := req.ProductId.String()
 	tenantID := req.TenantId.String()
 
-	/* Per-product / per-tenant overrides win, otherwise the defaults apply */
-	productLimit := policy.DefaultProductLimit
-	if limit, ok := policy.ProductLimits[productID]; ok {
-		productLimit = limit
-	}
-
-	tenantLimit := policy.DefaultTenantLimit
-	if limit, ok := policy.TenantLimits[constants.TenantKey{ProductID: productID, TenantID: tenantID}]; ok {
-		tenantLimit = limit
-	}
-
 	/* Every level must have room */
 	checks := []limitCheck{
-		{"global", UsageKey{Resource: req.Resource}, policy.GlobalLimit},
-		{"product", UsageKey{Resource: req.Resource, ProductID: productID}, productLimit},
-		{"tenant", UsageKey{Resource: req.Resource, ProductID: productID, TenantID: tenantID}, tenantLimit},
+		{"global", UsageKey{Resource: req.Resource}, resPolicy.GlobalLimit},
+		{"product", UsageKey{Resource: req.Resource, ProductID: productID}, resPolicy.DefaultProductLimit},
+		{"tenant", UsageKey{Resource: req.Resource, ProductID: productID, TenantID: tenantID}, resPolicy.DefaultTenantLimit},
 	}
 
 	/* Build the permit; the repository decides atomically whether it gets stored */
@@ -75,11 +74,11 @@ func (s *permitService) Acquire(ctx context.Context, req AcquireRequest) (*Permi
 		IdempotencyKey: req.IdempotencyKey,
 		Status:         PermitStatusActive,
 		CreatedAt:      now,
-		ExpiresAt:      now.Add(policy.PermitTTL),
+		ExpiresAt:      now.Add(resPolicy.PermitTTLDuration()),
 	}
 
 	/* One context that ends when the wait time is up OR the client goes away */
-	wait := waitDuration(policy, req.WaitTimeoutMs)
+	wait := waitDuration(resPolicy, req.WaitTimeoutMs)
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 
@@ -98,7 +97,7 @@ func (s *permitService) Acquire(ctx context.Context, req AcquireRequest) (*Permi
 
 		/* First time full: take a waiter slot, or reject now if the waiting line is full */
 		if !waiting {
-			if !s.repo.tryAddWaiter(ctx, req.Resource, policy.MaxWaiters) {
+			if !s.repo.tryAddWaiter(ctx, req.Resource, resPolicy.MaxWaiters) {
 				return nil, err
 			}
 			/* Runs once (guarded by waiting) when Acquire returns: success, timeout or cancel */
@@ -126,12 +125,12 @@ func (s *permitService) Acquire(ctx context.Context, req AcquireRequest) (*Permi
 const waitPollInterval = 50 * time.Millisecond
 
 /* The client's requested wait, capped by the policy. 0 when the resource doesn't allow waiting */
-func waitDuration(policy constants.ResourcePolicy, requestedMs int) time.Duration {
-	if !policy.WaitingEnabled {
+func waitDuration(p *policy.Policy, requestedMs int) time.Duration {
+	if !p.WaitingEnabled {
 		return 0
 	}
 
-	return min(time.Duration(requestedMs)*time.Millisecond, policy.MaxWaitDuration)
+	return min(time.Duration(requestedMs)*time.Millisecond, p.MaxWaitDurationValue())
 }
 
 func isCapacityExceeded(err error) bool {
