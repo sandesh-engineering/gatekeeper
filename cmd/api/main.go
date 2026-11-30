@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"time"
 
@@ -23,6 +24,8 @@ const shutdownTimeout = 10 * time.Second
 // @description Internal distributed admission control service.
 // @BasePath /api/v1
 func main() {
+	go http.ListenAndServe("localhost:6060", nil)
+
 	/* Initialize the config validation*/
 	cfg, err := config.Load()
 	if err != nil {
