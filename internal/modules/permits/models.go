@@ -72,3 +72,35 @@ type AcquisitionRecord struct {
 	WaitDuration   time.Duration
 	OccurredAt     time.Time
 }
+
+/* Filters for listing permits; empty fields match everything */
+type PermitFilter struct {
+	Resource  string
+	ProductID string
+	TenantID  string
+	Status    PermitStatus
+	Cursor    string /* Where the previous page stopped; "" = first page */
+	Limit     int    /* Page size */
+}
+
+/* One page of permits. NextCursor is "" when there are no more pages */
+type PermitPage struct {
+	Permits    []Permit `json:"permits"`
+	NextCursor string   `json:"next_cursor" example:"1792"` // Pass as ?cursor= to get the next page; empty = last page
+}
+
+func (f PermitFilter) matches(p Permit) bool {
+	return (f.Resource == "" || p.Resource == f.Resource) &&
+		(f.ProductID == "" || p.ProductID == f.ProductID) &&
+		(f.TenantID == "" || p.TenantID == f.TenantID) &&
+		(f.Status == "" || p.Status == f.Status)
+}
+
+/* The three capacity counters a permit occupies, same order as the acquire checks */
+func (p Permit) usageKeys() []UsageKey {
+	return []UsageKey{
+		{Resource: p.Resource},
+		{Resource: p.Resource, ProductID: p.ProductID},
+		{Resource: p.Resource, ProductID: p.ProductID, TenantID: p.TenantID},
+	}
+}

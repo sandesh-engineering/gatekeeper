@@ -7,8 +7,7 @@ import (
 func PermitRoutes(router gin.IRouter, permitHandler *PermitHandler) {
 	r := router.Group("/permits")
 
-	/* Batch endpoints are left for now */
-	r.GET("", permitHandler.getAllPermits)
+	r.GET("", permitHandler.listPermits)
 	r.GET("/:id", permitHandler.getPermit)
 
 	r.POST("/acquire", permitHandler.acquirePermit)

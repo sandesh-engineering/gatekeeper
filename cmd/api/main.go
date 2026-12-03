@@ -11,6 +11,7 @@ import (
 
 	"github.com/sandesh-engineering/gatekeeper.git/internal/config"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/database"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/health"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/server"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/bootstrap"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/logger"
@@ -59,8 +60,23 @@ func main() {
 		"database", cfg.Database.Name,
 	)
 
+	/* Redis connection: shared permit state */
+	redisClient, err := database.NewRedis(cfg.Redis)
+	if err != nil {
+		log.Error("Redis connection failed", "error", err)
+		os.Exit(1)
+	}
+
+	log.Info("Connected to redis",
+		"host", cfg.Redis.Host,
+		"db", cfg.Redis.DB,
+	)
+
 	/* Router initialization */
-	router := server.NewAppRouter(log, cfg.App.Env, bootstrap.NewHandlers(log, db))
+	router := server.NewAppRouter(log, cfg.App.Env, bootstrap.NewHandlers(log, db, redisClient), health.Checks{
+		"postgres": sqlDB.PingContext,
+		"redis":    func(ctx context.Context) error { return redisClient.Ping(ctx).Err() },
+	})
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.App.Port),
@@ -76,6 +92,10 @@ func main() {
 		shutdown.Hook{
 			Name:  "postgres",
 			Close: func(context.Context) error { return sqlDB.Close() },
+		},
+		shutdown.Hook{
+			Name:  "redis",
+			Close: func(context.Context) error { return redisClient.Close() },
 		},
 	)
 	if err != nil {

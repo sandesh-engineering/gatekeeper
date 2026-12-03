@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"log/slog"
 
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
 	"github.com/sandesh-engineering/gatekeeper.git/internal/modules/permits"
@@ -16,12 +17,13 @@ type Handlers struct {
 }
 
 /* NewHandlers wires each module: repository -> service -> handler */
-func NewHandlers(log *slog.Logger, db *gorm.DB) *Handlers {
+func NewHandlers(log *slog.Logger, db *gorm.DB, redisClient *redis.Client) *Handlers {
 	policyRepo := policy.NewPolicyRepository(db)
 	policyService := policy.NewPolicyService(policyRepo)
 
 	/* Permits reads each resource's limits through the policy service */
-	permitRepo := permits.NewMemoryRepository()
+	/* Redis so every Gatekeeper instance shares the same permit accounting */
+	permitRepo := permits.NewRedisRepository(redisClient)
 	permitService := permits.NewPermitService(permitRepo, policyService)
 
 	return &Handlers{

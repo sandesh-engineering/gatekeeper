@@ -20,6 +20,22 @@ definitions:
       error:
         $ref: '#/definitions/httpx.ErrorBody'
     type: object
+  permits.AcquireRejectedResponse:
+    properties:
+      decision:
+        allOf:
+        - $ref: '#/definitions/permits.Decision'
+        enum:
+        - REJECT
+        example: REJECT
+      error:
+        $ref: '#/definitions/httpx.ErrorBody'
+      retryable:
+        description: true = capacity may free up, retry later; false = retrying the
+          same request won't help
+        example: true
+        type: boolean
+    type: object
   permits.AcquireRequest:
     properties:
       idempotency_key:
@@ -52,26 +68,51 @@ definitions:
     - resource
     - tenant_id
     type: object
-  permits.ErrorBody:
+  permits.AcquireResponse:
     properties:
-      code:
-        description: 'Stable, machine-readable: branch on this, not on message'
-        example: CAPACITY_EXCEEDED
+      created_at:
+        description: Renewals can't extend past CreatedAt + MaxPermitTTL
         type: string
-      details:
-        additionalProperties:
-          type: string
-        description: 'Only for VALIDATION_FAILED: field name => failed rule'
-        type: object
-      message:
-        example: No capacity available, retry later
+      decision:
+        allOf:
+        - $ref: '#/definitions/permits.Decision'
+        enum:
+        - ALLOW
+        example: ALLOW
+      expires_at:
+        type: string
+      id:
+        description: 'UUID: unique across instances, not guessable'
+        type: string
+      idempotency_key:
+        type: string
+      last_renewed_at:
+        description: nil = never renewed
+        type: string
+      product_id:
+        type: string
+      renewal_count:
+        type: integer
+      resource:
+        type: string
+      status:
+        allOf:
+        - $ref: '#/definitions/permits.PermitStatus'
+        enum:
+        - active
+        - released
+        - expired
+      tenant_id:
         type: string
     type: object
-  permits.ErrorResponse:
-    properties:
-      error:
-        $ref: '#/definitions/permits.ErrorBody'
-    type: object
+  permits.Decision:
+    enum:
+    - ALLOW
+    - REJECT
+    type: string
+    x-enum-varnames:
+    - DecisionAllow
+    - DecisionReject
   permits.Permit:
     properties:
       created_at:
@@ -102,6 +143,17 @@ definitions:
         - expired
       tenant_id:
         type: string
+    type: object
+  permits.PermitPage:
+    properties:
+      next_cursor:
+        description: Pass as ?cursor= to get the next page; empty = last page
+        example: "1792"
+        type: string
+      permits:
+        items:
+          $ref: '#/definitions/permits.Permit'
+        type: array
     type: object
   permits.PermitStatus:
     enum:
@@ -301,6 +353,121 @@ info:
   title: Gatekeeper API
   version: "1.0"
 paths:
+  /permits:
+    get:
+      description: |-
+        Returns one page of permits matching the optional filters. Pass next_cursor back as cursor for the next page; an empty next_cursor means the last page.
+        limit is the page size (default 100, max 1000). With Redis storage it is approximate, pages are unordered, and a filtered page can be short or empty while more pages remain.
+      parameters:
+      - description: Only permits for this resource
+        in: query
+        name: resource
+        type: string
+      - description: Only permits of this product
+        format: uuid
+        in: query
+        name: product_id
+        type: string
+      - description: Only permits of this tenant
+        format: uuid
+        in: query
+        name: tenant_id
+        type: string
+      - description: Only permits in this status
+        enum:
+        - active
+        - released
+        - expired
+        in: query
+        name: status
+        type: string
+      - description: next_cursor from the previous page; omit for the first page
+        in: query
+        name: cursor
+        type: string
+      - description: Page size (1-1000, default 100)
+        in: query
+        name: limit
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/permits.PermitPage'
+        "400":
+          description: 'VALIDATION_FAILED: a filter has an invalid value (see details)'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: List permits
+      tags:
+      - Permits
+  /permits/{id}:
+    get:
+      description: 'Returns the permit''s current state: status, expires_at and renewal
+        info.'
+      parameters:
+      - description: Permit ID returned by acquire
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/permits.Permit'
+        "400":
+          description: 'VALIDATION_FAILED: the ID is not a valid UUID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "404":
+          description: 'NOT_FOUND: no permit with this ID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: Get a permit
+      tags:
+      - Permits
   /permits/{id}/release:
     post:
       description: |-
@@ -331,7 +498,7 @@ paths:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.ErrorResponse'
+            $ref: '#/definitions/httpx.ErrorResponse'
         "404":
           description: 'NOT_FOUND: no permit with this ID'
           headers:
@@ -339,7 +506,7 @@ paths:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.ErrorResponse'
+            $ref: '#/definitions/httpx.ErrorResponse'
         "500":
           description: INTERNAL_SERVER_ERROR
           headers:
@@ -347,8 +514,71 @@ paths:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.ErrorResponse'
+            $ref: '#/definitions/httpx.ErrorResponse'
       summary: Release a permit
+      tags:
+      - Permits
+  /permits/{id}/renew:
+    post:
+      description: |-
+        Extends the permit's lease for a long-running operation: the new expires_at is now + the resource's permit_ttl,
+        but never later than created_at + max_permit_ttl. Renew before expires_at; an expired lease can't be renewed.
+        Safe to retry: a repeated renewal only extends from now again and never takes another slot.
+      parameters:
+      - description: Permit ID returned by acquire
+        format: uuid
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The permit with its new expires_at, renewal_count and last_renewed_at
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/permits.Permit'
+        "400":
+          description: 'VALIDATION_FAILED: the ID is not a valid UUID'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "404":
+          description: 'NOT_FOUND: no permit with this ID, or its resource no longer
+            exists'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "409":
+          description: 'RENEWAL_NOT_ALLOWED: the resource''s policy disables renewal.
+            PERMIT_NOT_ACTIVE: already released or expired. PERMIT_EXPIRED: the lease
+            ran out. MAX_LIFETIME_REACHED: already at created_at + max_permit_ttl.
+            CONFLICT: the permit changed during the renewal, retry'
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+        "500":
+          description: INTERNAL_SERVER_ERROR
+          headers:
+            X-Request-ID:
+              description: Server-generated ID of this request, for support and logs
+              type: string
+          schema:
+            $ref: '#/definitions/httpx.ErrorResponse'
+      summary: Renew a permit
       tags:
       - Permits
   /permits/acquire:
@@ -360,6 +590,7 @@ paths:
         Send a new idempotency_key per operation and reuse it on retries: a retry returns the original permit instead of taking another slot.
         With wait_timeout_ms > 0 (and waiting enabled for the resource) the request waits up to that long, capped by the resource policy, for a slot to free up.
         Release the permit when the operation finishes; otherwise it expires at expires_at.
+        Granted: decision ALLOW with the permit. Denied (404/429): decision REJECT with a reason code and retryable.
       parameters:
       - description: Who is asking, for which resource, and how long they are willing
           to wait
@@ -372,14 +603,14 @@ paths:
       - application/json
       responses:
         "201":
-          description: Permit granted, or the original permit on a retry with the
-            same idempotency_key
+          description: 'ALLOW: permit granted, or the original permit on a retry with
+            the same idempotency_key'
           headers:
             X-Request-ID:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.Permit'
+            $ref: '#/definitions/permits.AcquireResponse'
         "400":
           description: 'VALIDATION_FAILED: the body is missing fields or has invalid
             values (see details)'
@@ -388,25 +619,25 @@ paths:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.ErrorResponse'
+            $ref: '#/definitions/httpx.ErrorResponse'
         "404":
-          description: 'NOT_FOUND: unknown resource'
+          description: 'REJECT, NOT_FOUND: unknown resource (retryable false)'
           headers:
             X-Request-ID:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.ErrorResponse'
+            $ref: '#/definitions/permits.AcquireRejectedResponse'
         "429":
-          description: 'CAPACITY_EXCEEDED: a limit is full and the request did not
-            wait (or the waiting line is full). WAIT_TIMEOUT: no slot freed up within
-            the wait'
+          description: 'REJECT (retryable true). CAPACITY_EXCEEDED: a limit is full
+            and the request did not wait (or the waiting line is full). WAIT_TIMEOUT:
+            no slot freed up within the wait'
           headers:
             X-Request-ID:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.ErrorResponse'
+            $ref: '#/definitions/permits.AcquireRejectedResponse'
         "500":
           description: INTERNAL_SERVER_ERROR
           headers:
@@ -414,7 +645,7 @@ paths:
               description: Server-generated ID of this request, for support and logs
               type: string
           schema:
-            $ref: '#/definitions/permits.ErrorResponse'
+            $ref: '#/definitions/httpx.ErrorResponse'
       summary: Acquire a permit
       tags:
       - Permits
