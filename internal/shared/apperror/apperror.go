@@ -8,6 +8,11 @@ const (
 
 	CodeCapacityExceeded = "CAPACITY_EXCEEDED"
 	CodeWaitTimeout      = "WAIT_TIMEOUT"
+
+	CodeRenewalNotAllowed  = "RENEWAL_NOT_ALLOWED"
+	CodePermitNotActive    = "PERMIT_NOT_ACTIVE"
+	CodePermitExpired      = "PERMIT_EXPIRED"
+	CodeMaxLifetimeReached = "MAX_LIFETIME_REACHED"
 )
 
 // AppError is an error that knows how it should be shown to the client.

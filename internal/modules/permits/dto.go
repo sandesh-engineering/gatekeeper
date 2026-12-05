@@ -1,6 +1,11 @@
 package permits
 
-import "uuid"
+import (
+	"uuid"
+
+	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
+	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/httpx"
+)
 
 /* swaggertype tells the docs generator that uuid.UUID is sent as a string; example fills the docs' sample body */
 type AcquireRequest struct {
@@ -11,6 +16,63 @@ type AcquireRequest struct {
 	WaitTimeoutMs  int       `json:"wait_timeout_ms" binding:"min=0" minimum:"0" example:"2000"`         // Optional: how long to wait for capacity, capped by the resource policy. 0 or omitted = don't wait
 }
 
-type ReleaseRequest struct {
-	PermitId uuid.UUID `uri:"id" binding:"required,uuid"`
+/* Path param shared by get, release and renew. A string: gin's URI binding can't fill a uuid.UUID */
+type PermitIdParam struct {
+	PermitId string `uri:"id" binding:"required,uuid"`
+}
+
+const (
+	defaultListLimit = 100
+	maxListLimit     = 1000
+)
+
+/* Query for listing permits; every filter is optional */
+type ListPermitsQuery struct {
+	Resource  string `form:"resource" binding:"omitempty,max=64" example:"pdf-parsing"`
+	ProductId string `form:"product_id" binding:"omitempty,uuid" format:"uuid"`
+	TenantId  string `form:"tenant_id" binding:"omitempty,uuid" format:"uuid"`
+	Status    string `form:"status" binding:"omitempty,oneof=active released expired" enums:"active,released,expired"`
+	Cursor    string `form:"cursor" binding:"omitempty,numeric" example:"1792"`                                 // next_cursor from the previous page; omit for the first page
+	Limit     int    `form:"limit" binding:"omitempty,min=1,max=1000" minimum:"1" maximum:"1000" example:"100"` // Page size, default 100
+}
+
+func (q ListPermitsQuery) toFilter() PermitFilter {
+	limit := q.Limit
+	if limit == 0 {
+		limit = defaultListLimit
+	}
+
+	return PermitFilter{
+		Resource:  q.Resource,
+		ProductID: q.ProductId,
+		TenantID:  q.TenantId,
+		Status:    PermitStatus(q.Status),
+		Cursor:    q.Cursor,
+		Limit:     min(limit, maxListLimit),
+	}
+}
+
+type Decision string
+
+const (
+	DecisionAllow  Decision = "ALLOW"
+	DecisionReject Decision = "REJECT"
+)
+
+/* Acquire granted: the decision plus the permit's fields at the top level */
+type AcquireResponse struct {
+	Decision Decision `json:"decision" enums:"ALLOW" example:"ALLOW"`
+	Permit
+}
+
+/* Acquire denied: the decision, the usual error body, and whether retrying later can help */
+type AcquireRejectedResponse struct {
+	Decision  Decision        `json:"decision" enums:"REJECT" example:"REJECT"`
+	Retryable bool            `json:"retryable" example:"true"` // true = capacity may free up, retry later; false = retrying the same request won't help
+	Error     httpx.ErrorBody `json:"error"`
+}
+
+/* Only "full right now" can change by itself; anything else (e.g. unknown resource) needs a different request */
+func isRetryable(code string) bool {
+	return code == apperror.CodeCapacityExceeded || code == apperror.CodeWaitTimeout
 }

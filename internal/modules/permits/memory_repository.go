@@ -2,11 +2,10 @@ package permits
 
 import (
 	"context"
-	"fmt"
-	"net/http"
+	"slices"
+	"strconv"
 	"sync"
-
-	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
+	"time"
 )
 
 /*
@@ -15,11 +14,14 @@ can be plugged in by implementing these methods with the same behavior.
 ctx is first so storages that do I/O can stop on cancellation or timeout; memory ignores it.
 */
 type PermitRepository interface {
-	getAllPermits(ctx context.Context)
-	getPermitById(ctx context.Context)
+	listPermits(ctx context.Context, filter PermitFilter) (PermitPage, error)
+	getPermit(ctx context.Context, id string) (Permit, error)
 	acquirePermit(ctx context.Context, permit Permit, checks []limitCheck) (Permit, error)
+
 	removePermit(ctx context.Context, id string) (Permit, error)
-	renewPermit(ctx context.Context)
+
+	/* Applies extendLease atomically with reading the permit */
+	renewPermit(ctx context.Context, id string, now time.Time, ttl, maxLifetime time.Duration) (Permit, error)
 
 	getCurrentResourceUsage(ctx context.Context, key UsageKey) int
 
@@ -50,7 +52,42 @@ func NewMemoryRepository() PermitRepository {
 	}
 }
 
-func (mem *memoryRepository) getAllPermits(ctx context.Context) {}
+/* Newest first. The cursor is simply the offset into that order */
+func (mem *memoryRepository) listPermits(ctx context.Context, filter PermitFilter) (PermitPage, error) {
+	mem.mux.Lock()
+	matched := make([]Permit, 0)
+	for _, permit := range mem.permits {
+		if filter.matches(permit) {
+			matched = append(matched, permit)
+		}
+	}
+	mem.mux.Unlock()
+
+	slices.SortFunc(matched, func(a, b Permit) int { return b.CreatedAt.Compare(a.CreatedAt) })
+
+	offset, _ := strconv.Atoi(filter.Cursor) /* Validated as numeric by the handler; "" = 0 */
+	start := min(offset, len(matched))
+	end := min(start+filter.Limit, len(matched))
+
+	page := PermitPage{Permits: matched[start:end]}
+	if end < len(matched) {
+		page.NextCursor = strconv.Itoa(end)
+	}
+
+	return page, nil
+}
+
+func (mem *memoryRepository) getPermit(ctx context.Context, id string) (Permit, error) {
+	mem.mux.Lock()
+	defer mem.mux.Unlock()
+
+	permit, ok := mem.permits[id]
+	if !ok {
+		return Permit{}, errPermitNotFound()
+	}
+
+	return permit, nil
+}
 
 /*
 Checks every limit and stores the permit as one step, so no other request can slip in between.
@@ -71,8 +108,7 @@ func (mem *memoryRepository) acquirePermit(ctx context.Context, permit Permit, c
 	/* Reading the map directly: calling getCurrentResourceUsage would lock again and deadlock */
 	for _, check := range checks {
 		if usage := mem.usage[check.key].ActivePermits; usage >= check.limit {
-			cause := fmt.Errorf("%s limit reached for %s: usage %d, limit %d", check.scope, permit.Resource, usage, check.limit)
-			return Permit{}, apperror.New(http.StatusTooManyRequests, apperror.CodeCapacityExceeded, "No capacity available, retry later", cause, true)
+			return Permit{}, errCapacityExceeded(permit.Resource, check, usage)
 		}
 	}
 
@@ -80,11 +116,7 @@ func (mem *memoryRepository) acquirePermit(ctx context.Context, permit Permit, c
 	mem.permits[permit.ID] = permit
 	mem.idempotentPermit[key] = permit.ID
 
-	for _, usageKey := range []UsageKey{
-		{Resource: permit.Resource},
-		{Resource: permit.Resource, ProductID: permit.ProductID},
-		{Resource: permit.Resource, ProductID: permit.ProductID, TenantID: permit.TenantID},
-	} {
+	for _, usageKey := range permit.usageKeys() {
 		usage := mem.usage[usageKey]
 		usage.ActivePermits++
 		mem.usage[usageKey] = usage
@@ -101,7 +133,7 @@ func (mem *memoryRepository) removePermit(ctx context.Context, id string) (Permi
 	permit, ok := mem.permits[id]
 
 	if !ok {
-		return Permit{}, apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Permit not found", nil, true)
+		return Permit{}, errPermitNotFound()
 	}
 
 	/* Already released: success again, but the slot was freed the first time */
@@ -109,11 +141,7 @@ func (mem *memoryRepository) removePermit(ctx context.Context, id string) (Permi
 		return permit, nil
 	}
 
-	for _, usageKey := range []UsageKey{
-		{Resource: permit.Resource},
-		{Resource: permit.Resource, ProductID: permit.ProductID},
-		{Resource: permit.Resource, ProductID: permit.ProductID, TenantID: permit.TenantID},
-	} {
+	for _, usageKey := range permit.usageKeys() {
 		usage := mem.usage[usageKey]
 		usage.ActivePermits--
 		mem.usage[usageKey] = usage
@@ -125,7 +153,24 @@ func (mem *memoryRepository) removePermit(ctx context.Context, id string) (Permi
 	return permit, nil
 }
 
-func (mem *memoryRepository) renewPermit(ctx context.Context) {}
+func (mem *memoryRepository) renewPermit(ctx context.Context, id string, now time.Time, ttl, maxLifetime time.Duration) (Permit, error) {
+	mem.mux.Lock()
+	defer mem.mux.Unlock()
+
+	permit, ok := mem.permits[id]
+	if !ok {
+		return Permit{}, errPermitNotFound()
+	}
+
+	renewed, err := extendLease(permit, now, ttl, maxLifetime)
+	if err != nil {
+		return Permit{}, err
+	}
+
+	mem.permits[id] = renewed
+
+	return renewed, nil
+}
 
 func (mem *memoryRepository) getCurrentResourceUsage(ctx context.Context, key UsageKey) int {
 	/* Reads need the lock too, otherwise they can run while acquirePermit writes the map */
@@ -161,7 +206,4 @@ func (mem *memoryRepository) removeWaiter(ctx context.Context, resource string) 
 	usage := mem.usage[key]
 	usage.Waiters--
 	mem.usage[key] = usage
-}
-
-func (mem *memoryRepository) getPermitById(ctx context.Context) {
 }

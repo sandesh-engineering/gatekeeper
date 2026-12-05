@@ -15,9 +15,104 @@ const docTemplate = `{
     "host": "{{.Host}}",
     "basePath": "{{.BasePath}}",
     "paths": {
+        "/permits": {
+            "get": {
+                "description": "Returns one page of permits matching the optional filters. Pass next_cursor back as cursor for the next page; an empty next_cursor means the last page.\nlimit is the page size (default 100, max 1000). With Redis storage it is approximate, pages are unordered, and a filtered page can be short or empty while more pages remain.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Permits"
+                ],
+                "summary": "List permits",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Only permits for this resource",
+                        "name": "resource",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Only permits of this product",
+                        "name": "product_id",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Only permits of this tenant",
+                        "name": "tenant_id",
+                        "in": "query"
+                    },
+                    {
+                        "enum": [
+                            "active",
+                            "released",
+                            "expired"
+                        ],
+                        "type": "string",
+                        "description": "Only permits in this status",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "next_cursor from the previous page; omit for the first page",
+                        "name": "cursor",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "Page size (1-1000, default 100)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/permits.PermitPage"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_FAILED: a filter has an invalid value (see details)",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/permits/acquire": {
             "post": {
-                "description": "Asks for admission to run one operation on a shared resource. A permit is granted only if the global, product and tenant limits all have room.\nSend a new idempotency_key per operation and reuse it on retries: a retry returns the original permit instead of taking another slot.\nWith wait_timeout_ms \u003e 0 (and waiting enabled for the resource) the request waits up to that long, capped by the resource policy, for a slot to free up.\nRelease the permit when the operation finishes; otherwise it expires at expires_at.",
+                "description": "Asks for admission to run one operation on a shared resource. A permit is granted only if the global, product and tenant limits all have room.\nSend a new idempotency_key per operation and reuse it on retries: a retry returns the original permit instead of taking another slot.\nWith wait_timeout_ms \u003e 0 (and waiting enabled for the resource) the request waits up to that long, capped by the resource policy, for a slot to free up.\nRelease the permit when the operation finishes; otherwise it expires at expires_at.\nGranted: decision ALLOW with the permit. Denied (404/429): decision REJECT with a reason code and retryable.",
                 "consumes": [
                     "application/json"
                 ],
@@ -41,9 +136,9 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "201": {
-                        "description": "Permit granted, or the original permit on a retry with the same idempotency_key",
+                        "description": "ALLOW: permit granted, or the original permit on a retry with the same idempotency_key",
                         "schema": {
-                            "$ref": "#/definitions/permits.Permit"
+                            "$ref": "#/definitions/permits.AcquireResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -55,7 +150,7 @@ const docTemplate = `{
                     "400": {
                         "description": "VALIDATION_FAILED: the body is missing fields or has invalid values (see details)",
                         "schema": {
-                            "$ref": "#/definitions/permits.ErrorResponse"
+                            "$ref": "#/definitions/httpx.ErrorResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -65,9 +160,9 @@ const docTemplate = `{
                         }
                     },
                     "404": {
-                        "description": "NOT_FOUND: unknown resource",
+                        "description": "REJECT, NOT_FOUND: unknown resource (retryable false)",
                         "schema": {
-                            "$ref": "#/definitions/permits.ErrorResponse"
+                            "$ref": "#/definitions/permits.AcquireRejectedResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -77,9 +172,9 @@ const docTemplate = `{
                         }
                     },
                     "429": {
-                        "description": "CAPACITY_EXCEEDED: a limit is full and the request did not wait (or the waiting line is full). WAIT_TIMEOUT: no slot freed up within the wait",
+                        "description": "REJECT (retryable true). CAPACITY_EXCEEDED: a limit is full and the request did not wait (or the waiting line is full). WAIT_TIMEOUT: no slot freed up within the wait",
                         "schema": {
-                            "$ref": "#/definitions/permits.ErrorResponse"
+                            "$ref": "#/definitions/permits.AcquireRejectedResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -91,7 +186,79 @@ const docTemplate = `{
                     "500": {
                         "description": "INTERNAL_SERVER_ERROR",
                         "schema": {
-                            "$ref": "#/definitions/permits.ErrorResponse"
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/permits/{id}": {
+            "get": {
+                "description": "Returns the permit's current state: status, expires_at and renewal info.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Permits"
+                ],
+                "summary": "Get a permit",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Permit ID returned by acquire",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/permits.Permit"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_FAILED: the ID is not a valid UUID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no permit with this ID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -139,7 +306,7 @@ const docTemplate = `{
                     "400": {
                         "description": "VALIDATION_FAILED: the ID is not a valid UUID",
                         "schema": {
-                            "$ref": "#/definitions/permits.ErrorResponse"
+                            "$ref": "#/definitions/httpx.ErrorResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -151,7 +318,7 @@ const docTemplate = `{
                     "404": {
                         "description": "NOT_FOUND: no permit with this ID",
                         "schema": {
-                            "$ref": "#/definitions/permits.ErrorResponse"
+                            "$ref": "#/definitions/httpx.ErrorResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -163,7 +330,91 @@ const docTemplate = `{
                     "500": {
                         "description": "INTERNAL_SERVER_ERROR",
                         "schema": {
-                            "$ref": "#/definitions/permits.ErrorResponse"
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/permits/{id}/renew": {
+            "post": {
+                "description": "Extends the permit's lease for a long-running operation: the new expires_at is now + the resource's permit_ttl,\nbut never later than created_at + max_permit_ttl. Renew before expires_at; an expired lease can't be renewed.\nSafe to retry: a repeated renewal only extends from now again and never takes another slot.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Permits"
+                ],
+                "summary": "Renew a permit",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Permit ID returned by acquire",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The permit with its new expires_at, renewal_count and last_renewed_at",
+                        "schema": {
+                            "$ref": "#/definitions/permits.Permit"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "VALIDATION_FAILED: the ID is not a valid UUID",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "NOT_FOUND: no permit with this ID, or its resource no longer exists",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "RENEWAL_NOT_ALLOWED: the resource's policy disables renewal. PERMIT_NOT_ACTIVE: already released or expired. PERMIT_EXPIRED: the lease ran out. MAX_LIFETIME_REACHED: already at created_at + max_permit_ttl. CONFLICT: the permit changed during the renewal, retry",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        },
+                        "headers": {
+                            "X-Request-ID": {
+                                "type": "string",
+                                "description": "Server-generated ID of this request, for support and logs"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "INTERNAL_SERVER_ERROR",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
                         },
                         "headers": {
                             "X-Request-ID": {
@@ -554,6 +805,30 @@ const docTemplate = `{
                 }
             }
         },
+        "permits.AcquireRejectedResponse": {
+            "type": "object",
+            "properties": {
+                "decision": {
+                    "enum": [
+                        "REJECT"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/permits.Decision"
+                        }
+                    ],
+                    "example": "REJECT"
+                },
+                "error": {
+                    "$ref": "#/definitions/httpx.ErrorBody"
+                },
+                "retryable": {
+                    "description": "true = capacity may free up, retry later; false = retrying the same request won't help",
+                    "type": "boolean",
+                    "example": true
+                }
+            }
+        },
         "permits.AcquireRequest": {
             "type": "object",
             "required": [
@@ -592,34 +867,74 @@ const docTemplate = `{
                 }
             }
         },
-        "permits.ErrorBody": {
+        "permits.AcquireResponse": {
             "type": "object",
             "properties": {
-                "code": {
-                    "description": "Stable, machine-readable: branch on this, not on message",
-                    "type": "string",
-                    "example": "CAPACITY_EXCEEDED"
+                "created_at": {
+                    "description": "Renewals can't extend past CreatedAt + MaxPermitTTL",
+                    "type": "string"
                 },
-                "details": {
-                    "description": "Only for VALIDATION_FAILED: field name =\u003e failed rule",
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
+                "decision": {
+                    "enum": [
+                        "ALLOW"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/permits.Decision"
+                        }
+                    ],
+                    "example": "ALLOW"
                 },
-                "message": {
-                    "type": "string",
-                    "example": "No capacity available, retry later"
+                "expires_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "description": "UUID: unique across instances, not guessable",
+                    "type": "string"
+                },
+                "idempotency_key": {
+                    "type": "string"
+                },
+                "last_renewed_at": {
+                    "description": "nil = never renewed",
+                    "type": "string"
+                },
+                "product_id": {
+                    "type": "string"
+                },
+                "renewal_count": {
+                    "type": "integer"
+                },
+                "resource": {
+                    "type": "string"
+                },
+                "status": {
+                    "enum": [
+                        "active",
+                        "released",
+                        "expired"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/permits.PermitStatus"
+                        }
+                    ]
+                },
+                "tenant_id": {
+                    "type": "string"
                 }
             }
         },
-        "permits.ErrorResponse": {
-            "type": "object",
-            "properties": {
-                "error": {
-                    "$ref": "#/definitions/permits.ErrorBody"
-                }
-            }
+        "permits.Decision": {
+            "type": "string",
+            "enum": [
+                "ALLOW",
+                "REJECT"
+            ],
+            "x-enum-varnames": [
+                "DecisionAllow",
+                "DecisionReject"
+            ]
         },
         "permits.Permit": {
             "type": "object",
@@ -665,6 +980,22 @@ const docTemplate = `{
                 },
                 "tenant_id": {
                     "type": "string"
+                }
+            }
+        },
+        "permits.PermitPage": {
+            "type": "object",
+            "properties": {
+                "next_cursor": {
+                    "description": "Pass as ?cursor= to get the next page; empty = last page",
+                    "type": "string",
+                    "example": "1792"
+                },
+                "permits": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/permits.Permit"
+                    }
                 }
             }
         },

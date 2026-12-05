@@ -16,7 +16,7 @@ import (
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/bootstrap"
 )
 
-func NewAppRouter(log *slog.Logger, env string, handlers *bootstrap.Handlers) *gin.Engine {
+func NewAppRouter(log *slog.Logger, env string, handlers *bootstrap.Handlers, checks health.Checks) *gin.Engine {
 	if env == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	} else {
@@ -40,7 +40,7 @@ func NewAppRouter(log *slog.Logger, env string, handlers *bootstrap.Handlers) *g
 	v1 := router.Group("/api/v1")
 
 	/* Health routes (Liveliness and Readiness) */
-	health.HealthRoutes(router)
+	health.HealthRoutes(router, checks)
 
 	permits.PermitRoutes(v1, handlers.Permits)
 	policy.PolicyRoutes(v1, handlers.Policy)

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 	"github.com/sandesh-engineering/gatekeeper.git/internal/shared/apperror"
@@ -20,6 +22,10 @@ Keys used by the redis repository:
 
 Every check-then-write runs as a Lua script: Redis runs a script start to finish without
 running any other command in between, which is what the mutex does for the memory repository.
+
+permit:<id> and idempotency:... get a TTL of (expires_at + permitRetention), refreshed on renewal,
+so finished permits don't pile up forever but stay readable for a while after their lease
+(GET, repeated release, idempotent acquire retries).
 */
 type redisRepository struct {
 	client *redis.Client
@@ -29,6 +35,14 @@ func NewRedisRepository(client *redis.Client) PermitRepository {
 	return &redisRepository{
 		client: client,
 	}
+}
+
+/* How long a permit record outlives its lease in Redis */
+const permitRetention = time.Hour
+
+/* TTL for a permit's keys: until its lease ends, plus retention */
+func permitKeyTTL(p Permit, now time.Time) time.Duration {
+	return p.ExpiresAt.Sub(now) + permitRetention
 }
 
 func permitKey(id string) string {
@@ -55,7 +69,8 @@ func usageRedisKey(key UsageKey) string {
 
 /*
 KEYS[1] = idempotency key, KEYS[2] = permit key, KEYS[3..] = usage keys, one per limit check
-ARGV[1] = permit JSON, ARGV[2] = permit id, ARGV[3..] = limits, in the same order as the usage keys
+ARGV[1] = permit JSON, ARGV[2] = permit id, ARGV[3..#KEYS] = limits, in the same order as the usage keys,
+ARGV[#KEYS + 1] = TTL of the permit and idempotency keys, in milliseconds
 
 Returns {2, existing id} on a retry, {0, failed check (1-based), usage} when full, {1} when created
 */
@@ -72,8 +87,9 @@ for i = 3, #KEYS do
 	end
 end
 
-redis.call('SET', KEYS[2], ARGV[1])
-redis.call('SET', KEYS[1], ARGV[2])
+local ttl = ARGV[#KEYS + 1]
+redis.call('SET', KEYS[2], ARGV[1], 'PX', ttl)
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ttl)
 for i = 3, #KEYS do
 	redis.call('HINCRBY', KEYS[i], 'active_permits', 1)
 end
@@ -98,6 +114,7 @@ func (r *redisRepository) acquirePermit(ctx context.Context, permit Permit, chec
 		keys = append(keys, usageRedisKey(check.key))
 		args = append(args, check.limit)
 	}
+	args = append(args, permitKeyTTL(permit, time.Now()).Milliseconds())
 
 	result, err := acquireScript.Run(ctx, r.client, keys, args...).Slice()
 	if err != nil {
@@ -112,10 +129,8 @@ func (r *redisRepository) acquirePermit(ctx context.Context, permit Permit, chec
 		return r.loadPermit(ctx, result[1].(string))
 	default:
 		check := checks[result[1].(int64)-1]
-		usage := result[2].(int64)
-		cause := fmt.Errorf("%s limit reached for %s: usage %d, limit %d", check.scope, permit.Resource, usage, check.limit)
 
-		return Permit{}, apperror.New(http.StatusTooManyRequests, apperror.CodeCapacityExceeded, "No capacity available, retry later", cause, true)
+		return Permit{}, errCapacityExceeded(permit.Resource, check, int(result[2].(int64)))
 	}
 }
 
@@ -123,6 +138,7 @@ func (r *redisRepository) acquirePermit(ctx context.Context, permit Permit, chec
 KEYS[1] = permit key, KEYS[2..] = usage keys of the permit
 
 Returns the permit JSON after the release, nil if the permit doesn't exist.
+KEEPTTL: a plain SET would drop the key's TTL.
 The status is checked again inside the script so two concurrent releases free only one slot.
 */
 var releaseScript = redis.NewScript(`
@@ -142,7 +158,7 @@ end
 
 permit.status = 'released'
 data = cjson.encode(permit)
-redis.call('SET', KEYS[1], data)
+redis.call('SET', KEYS[1], data, 'KEEPTTL')
 
 return data
 `)
@@ -160,52 +176,157 @@ func (r *redisRepository) removePermit(ctx context.Context, id string) (Permit, 
 	}
 
 	keys := []string{permitKey(id)}
-	for _, usageKey := range []UsageKey{
-		{Resource: permit.Resource},
-		{Resource: permit.Resource, ProductID: permit.ProductID},
-		{Resource: permit.Resource, ProductID: permit.ProductID, TenantID: permit.TenantID},
-	} {
+	for _, usageKey := range permit.usageKeys() {
 		keys = append(keys, usageRedisKey(usageKey))
 	}
 
 	data, err := releaseScript.Run(ctx, r.client, keys).Text()
 	if errors.Is(err, redis.Nil) {
-		return Permit{}, apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Permit not found", nil, true)
+		return Permit{}, errPermitNotFound()
 	}
 	if err != nil {
 		return Permit{}, fmt.Errorf("release permit script: %w", err)
 	}
 
-	var released Permit
-	if err := json.Unmarshal([]byte(data), &released); err != nil {
-		return Permit{}, fmt.Errorf("decode permit %s: %w", id, err)
-	}
-
-	return released, nil
+	return decodePermit([]byte(data), nil)
 }
 
-func (r *redisRepository) loadPermit(ctx context.Context, id string) (Permit, error) {
-	data, err := r.client.Get(ctx, permitKey(id)).Bytes()
+/*
+KEYS[1] = permit key, KEYS[2] = idempotency key
+ARGV[1] = permit JSON as Go read it, ARGV[2] = renewed permit JSON, ARGV[3] = new TTL in ms
+
+Compare-and-swap: write the renewed permit only if the stored one is still exactly what Go read.
+If a release (or another renewal) changed it in between, nothing is written.
+
+Returns 1 when renewed, 0 when the permit changed meanwhile, nil if the permit doesn't exist.
+*/
+var renewScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[1])
+if not current then
+	return false
+end
+
+if current ~= ARGV[1] then
+	return 0
+end
+
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+redis.call('PEXPIRE', KEYS[2], ARGV[3])
+
+return 1
+`)
+
+/*
+Renewal needs date math, which is awkward in Lua (dates are stored as text), so:
+ 1. Go reads the permit and computes the new lease (extendLease)
+ 2. renewScript writes it only if the permit didn't change since step 1
+
+A change in between means someone else got there first (e.g. a release): we answer 409 and the
+client can simply retry, since renewing is safe to repeat.
+*/
+func (r *redisRepository) renewPermit(ctx context.Context, id string, now time.Time, ttl, maxLifetime time.Duration) (Permit, error) {
+	read, err := r.client.Get(ctx, permitKey(id)).Bytes()
+	permit, err := decodePermit(read, err)
+	if err != nil {
+		return Permit{}, err
+	}
+
+	renewed, err := extendLease(permit, now, ttl, maxLifetime)
+	if err != nil {
+		return Permit{}, err
+	}
+
+	data, err := json.Marshal(renewed)
+	if err != nil {
+		return Permit{}, fmt.Errorf("encode permit %s: %w", id, err)
+	}
+
+	keys := []string{permitKey(id), idempotencyRedisKey(renewed.ProductID, renewed.IdempotencyKey)}
+	result, err := renewScript.Run(ctx, r.client, keys, string(read), string(data), permitKeyTTL(renewed, now).Milliseconds()).Int()
 	if errors.Is(err, redis.Nil) {
-		return Permit{}, apperror.New(http.StatusNotFound, apperror.CodeNotFound, "Permit not found", nil, true)
+		return Permit{}, errPermitNotFound()
 	}
 	if err != nil {
-		return Permit{}, fmt.Errorf("get permit %s: %w", id, err)
+		return Permit{}, fmt.Errorf("renew permit script: %w", err)
+	}
+	if result == 0 {
+		return Permit{}, apperror.New(http.StatusConflict, apperror.CodeConflict, "Permit changed while renewing, retry", nil, true)
+	}
+
+	return renewed, nil
+}
+
+/* Turns a GET result into a permit; redis.Nil becomes NOT_FOUND */
+func decodePermit(data []byte, err error) (Permit, error) {
+	if errors.Is(err, redis.Nil) {
+		return Permit{}, errPermitNotFound()
+	}
+	if err != nil {
+		return Permit{}, fmt.Errorf("get permit: %w", err)
 	}
 
 	var permit Permit
 	if err := json.Unmarshal(data, &permit); err != nil {
-		return Permit{}, fmt.Errorf("decode permit %s: %w", id, err)
+		return Permit{}, fmt.Errorf("decode permit: %w", err)
 	}
 
 	return permit, nil
 }
 
-func (r *redisRepository) getAllPermits(ctx context.Context) {}
+func (r *redisRepository) loadPermit(ctx context.Context, id string) (Permit, error) {
+	return decodePermit(r.client.Get(ctx, permitKey(id)).Bytes())
+}
 
-func (r *redisRepository) getPermitById(ctx context.Context) {}
+func (r *redisRepository) getPermit(ctx context.Context, id string) (Permit, error) {
+	return r.loadPermit(ctx, id)
+}
 
-func (r *redisRepository) renewPermit(ctx context.Context) {}
+/*
+One page = one SCAN call + one MGET, using SCAN's own cursor as the page cursor.
+
+  - SCAN returns some permit keys and the cursor to continue from (0 = finished)
+  - limit is passed as SCAN's COUNT, which is a hint: a page can be a bit bigger or smaller
+  - filters are applied after fetching, so a page can be short (even empty) with more pages left
+  - no ordering guarantee
+*/
+func (r *redisRepository) listPermits(ctx context.Context, filter PermitFilter) (PermitPage, error) {
+	cursor, _ := strconv.ParseUint(filter.Cursor, 10, 64) /* Validated as numeric by the handler; "" = 0 */
+
+	keys, next, err := r.client.Scan(ctx, cursor, permitKey("*"), int64(filter.Limit)).Result()
+	if err != nil {
+		return PermitPage{}, fmt.Errorf("scan permits: %w", err)
+	}
+
+	page := PermitPage{Permits: make([]Permit, 0, len(keys))}
+	if next != 0 {
+		page.NextCursor = strconv.FormatUint(next, 10)
+	}
+	if len(keys) == 0 {
+		return page, nil
+	}
+
+	values, err := r.client.MGet(ctx, keys...).Result()
+	if err != nil {
+		return PermitPage{}, fmt.Errorf("mget permits: %w", err)
+	}
+
+	for _, value := range values {
+		data, ok := value.(string)
+		if !ok {
+			continue /* Expired between SCAN and MGET */
+		}
+
+		permit, err := decodePermit([]byte(data), nil)
+		if err != nil {
+			return PermitPage{}, err
+		}
+		if filter.matches(permit) {
+			page.Permits = append(page.Permits, permit)
+		}
+	}
+
+	return page, nil
+}
 
 /* The interface has no error return, so a failed read counts as 0 */
 func (r *redisRepository) getCurrentResourceUsage(ctx context.Context, key UsageKey) int {
@@ -240,44 +361,3 @@ func (r *redisRepository) tryAddWaiter(ctx context.Context, resource string, max
 func (r *redisRepository) removeWaiter(ctx context.Context, resource string) {
 	r.client.HIncrBy(ctx, usageRedisKey(UsageKey{Resource: resource}), "waiters", -1)
 }
-
-/* Practice only! */
-var simpleLUA = redis.NewScript(
-	`
-	local name = "Ram"
-	local age = 23
-
-	local number = tonumber(ARGV[1])
-
-	if number > 10 then
-		return 1
-	else 
-		return 0
-	`,
-)
-
-var redisLUA = redis.NewScript(
-	`
-	local stored = redis.call('GET', KEYS[1])
-
-	if stored then
-		return stored
-	else
-		return "missing"
-	end
-
-	redis.call('SET', KEYS[1], ARGV[1])
-	return {1}
-
-	local stored = redis.call('HGET', KEYS[1], 'name')
-
-	if stored then
-		return stored
-	else
-		return "missing"
-	end
-
-	redis.call('HSET', KEYS[1], 'name', ARGV[1])
-	return {1}
-	`,
-)
