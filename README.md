@@ -10,6 +10,11 @@
   - [With the rest of the ecosystem](#with-the-rest-of-the-ecosystem)
   - [Without other systems](#without-other-systems)
 - [Where This Breaks](#where-this-breaks)
+- [Tech Stack](#tech-stack)
+- [API](#api)
+- [Running Locally](#running-locally)
+- [Tests](#tests)
+- [Scope](#scope)
 
 ## TL;DR
 
@@ -69,7 +74,6 @@ Product backend                     Gatekeeper                         Stores
 | PostgreSQL                  | Stores policies                                            | Limits must survive restarts and be editable without a deploy |
 | Redis                       | Stores active permits, counters, idempotency keys, waiters | Shared, atomic state for every Gatekeeper instance            |
 | Load balancer               | Spreads calls across Gatekeeper instances                  | Any instance can serve any request, since state is in Redis   |
-| Metrics / tracing (planned) | Prometheus + OpenTelemetry                                 | Shows contention, rejections and expirations                  |
 
 - Products keep their own tenant records. Gatekeeper never reads product databases.
 - End users never call Gatekeeper; only trusted backends do.
@@ -92,3 +96,48 @@ Product backend                     Gatekeeper                         Stores
 - **Hot resource**: all instances hit the same Redis keys for one resource, so Redis throughput caps that resource's admission rate.
 - **Policy changes don't touch active permits**: lowering a limit takes effect only as existing permits finish.
 - **Not a distributed lock**: a permit says "you may run", not "you are the only one". Repeating the work safely is still the product's job.
+
+## Tech Stack
+
+Go, Gin, GORM, PostgreSQL, Redis (Lua scripts), goose, Swagger, Testcontainers and Docker.
+
+## API
+
+| Endpoint                            | Purpose                                 |
+| ----------------------------------- | --------------------------------------- |
+| `POST /api/v1/permits/acquire`      | Acquire a permit (ALLOW / WAIT / REJECT) |
+| `POST /api/v1/permits/{id}/release` | Release a permit (idempotent)           |
+| `POST /api/v1/permits/{id}/renew`   | Extend a permit's lease                 |
+| `GET /api/v1/permits/{id}`          | Get a permit                            |
+| `GET /api/v1/permits`               | List permits (filters + cursor)         |
+| `GET/POST/PUT/DELETE /api/v1/policies` | Manage policies                      |
+| `GET /live`, `GET /ready`           | Liveness / readiness                    |
+
+Swagger UI: `http://localhost:8080/docs/v1/index.html`
+
+## Running Locally
+
+```bash
+cp .env.example .env
+docker compose -f docker-compose.dev.yaml --env-file .env up -d
+
+set -a; source .env; set +a
+export DATABASE_URL="postgres://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME?sslmode=$DB_SSLMODE"
+goose -dir migrations postgres "$DATABASE_URL" up
+goose -dir seeds -no-versioning postgres "$DATABASE_URL" up
+
+go run ./cmd/api
+```
+
+Full stack in Docker: `cp .env.prod.example .env` (set the passwords), then `docker compose -f docker-compose.prod.yaml up --build`. Migrations are run separately with goose.
+
+## Tests
+
+```bash
+go test ./internal/... -race                  # unit tests (in-memory store)
+go test ./tests/integration/... -count=1      # real Postgres + Redis via Testcontainers (needs Docker)
+```
+
+## Scope
+
+Done for now. Not included: authentication, tenant/product registration, policy history, Prometheus metrics, tracing and load tests.
